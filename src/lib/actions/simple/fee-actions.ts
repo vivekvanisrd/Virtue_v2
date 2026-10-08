@@ -328,6 +328,39 @@ export async function recordPayment(input: {
       } as any,
     });
 
+    // F17: Write journal entries for the /simple module collection
+    try {
+      const onlineModes = ["Razorpay", "Bank Transfer", "Card", "Bank QR", "Cheque", "UPI", "Online"];
+      const debitCode = onlineModes.includes(input.mode) ? "1120" : "1110";
+      const [cashAcc, arAcc] = await Promise.all([
+        prisma.chartOfAccount.findFirst({ where: { schoolId: student.school.id, accountCode: debitCode } }),
+        prisma.chartOfAccount.findFirst({ where: { schoolId: student.school.id, accountCode: "1200" } }),
+      ]);
+      if (cashAcc && arAcc) {
+        await prisma.journalEntry.create({
+          data: {
+            schoolId: student.school.id,
+            branchId: student.branch.id,
+            financialYearId: financialYear.id,
+            entryType: "RECEIPT",
+            totalDebit: input.amount,
+            totalCredit: input.amount,
+            description: `Fee Collection (${feeHead}) - ${receiptNumber}`,
+            lines: {
+              create: [
+                { accountId: cashAcc.id, debit: input.amount, credit: 0 },
+                { accountId: arAcc.id, debit: 0, credit: input.amount },
+              ],
+            },
+          },
+        });
+        await prisma.chartOfAccount.update({ where: { id: cashAcc.id }, data: { currentBalance: { increment: input.amount } } });
+        await prisma.chartOfAccount.update({ where: { id: arAcc.id }, data: { currentBalance: { decrement: input.amount } } });
+      }
+    } catch (jeErr: any) {
+      console.error("[SIMPLE_FEE] Journal entry failed (non-fatal):", jeErr.message);
+    }
+
     revalidatePath(`/simple/students/${student.id}`);
     broadcastBranchUpdate(student.branch.id).catch(() => {});
 

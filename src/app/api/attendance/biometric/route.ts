@@ -2,6 +2,11 @@ import { NextRequest, NextResponse } from "next/server";
 import { prismaBypass } from "@/lib/prisma";
 import crypto from "crypto";
 
+function toISTMinutes(date: Date): number {
+  const ist = new Date(date.toLocaleString("en-US", { timeZone: "Asia/Kolkata" }));
+  return ist.getHours() * 60 + ist.getMinutes();
+}
+
 /**
  * A18: Hardware-agnostic biometric attendance endpoint.
  *
@@ -95,7 +100,7 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ success: true, message: `Already punched in today, ${staff.firstName}.`, status: existing.status });
       }
 
-      const checkInMinutes = now.getHours() * 60 + now.getMinutes();
+      const checkInMinutes = toISTMinutes(now);
       const isLate = checkInMinutes > lateThreshold;
       const status = isLate ? "Late" : "Present";
 

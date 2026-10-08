@@ -1,10 +1,9 @@
 "use server";
 
-import { PrismaClient } from "@prisma/client";
+import prisma from "@/lib/prisma";
 import { revalidatePath } from "next/cache";
 import { CounterService } from "../services/counter-service";
-
-const prisma = new PrismaClient();
+import { getSovereignIdentity } from "../auth/backbone";
 
 // Parents pay round figures (e.g. ₹33,000 instead of ₹33,045). This tolerance is INTENTIONAL.
 const ROUND_FIGURE_TOLERANCE_INR = 49;
@@ -28,6 +27,12 @@ export async function recordEnterpriseCollectionAction(data: {
   collectedBy: string;
 }) {
   try {
+    const identity = await getSovereignIdentity();
+    if (!identity) throw new Error("SECURE_AUTH_REQUIRED");
+    // Enforce caller cannot target a foreign school
+    if (data.schoolId !== identity.schoolId) throw new Error("SECURITY_VIOLATION: schoolId mismatch.");
+    if (data.amount <= 0) throw new Error("VALIDATION: Amount must be positive.");
+
     return await prisma.$transaction(async (tx) => {
       // A. Fetch Priorities
       const prioritiesArr = await tx.allocationPriority.findMany({
@@ -152,6 +157,11 @@ export async function generateMonthlyEnterpriseInvoices(data: {
   financialYearId: string;
 }) {
   try {
+    const identity = await getSovereignIdentity();
+    if (!identity) throw new Error("SECURE_AUTH_REQUIRED");
+    if (!["OWNER", "PRINCIPAL", "ADMIN"].includes(identity.role)) throw new Error("ACCESS_DENIED: Insufficient privileges.");
+    if (data.schoolId !== identity.schoolId) throw new Error("SECURITY_VIOLATION: schoolId mismatch.");
+
     return await prisma.$transaction(async (tx) => {
       // A. Fetch All Active Students with Locked Profiles
       const students = await tx.student.findMany({
@@ -222,6 +232,10 @@ export async function generateMonthlyEnterpriseInvoices(data: {
  */
 export async function lockStudentFeeProfile(studentId: string, authorId: string) {
   try {
+    const identity = await getSovereignIdentity();
+    if (!identity) throw new Error("SECURE_AUTH_REQUIRED");
+    if (!["OWNER", "PRINCIPAL", "ADMIN"].includes(identity.role)) throw new Error("ACCESS_DENIED");
+
     const financial = await prisma.financialRecord.findUnique({
       where: { studentId: studentId },
       select: { id: true }
@@ -249,6 +263,11 @@ export async function lockStudentFeeProfile(studentId: string, authorId: string)
  */
 export async function applyLateFeesToOverdueInvoices(schoolId: string) {
   try {
+    const identity = await getSovereignIdentity();
+    if (!identity) throw new Error("SECURE_AUTH_REQUIRED");
+    if (!["OWNER", "PRINCIPAL", "ADMIN"].includes(identity.role)) throw new Error("ACCESS_DENIED");
+    if (schoolId !== identity.schoolId) throw new Error("SECURITY_VIOLATION: schoolId mismatch.");
+
     return await prisma.$transaction(async (tx) => {
       const rule = await tx.lateFeeRule.findUnique({
         where: { schoolId_componentType: { schoolId, componentType: "TUTION" } }

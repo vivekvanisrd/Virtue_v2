@@ -32,6 +32,19 @@ export async function createCreditNoteAction(data: {
     const branchPrefix = branch?.branchCode || "BR";
     const cnNumber = `${schoolPrefix}-${branchPrefix}-CN-${new Date().getFullYear()}-${(count + 1).toString().padStart(4, '0')}`;
 
+    // F9: Look up original collection to validate and determine payment mode
+    const originalCollection = await prisma.collection.findFirst({
+      where: { schoolId: context.schoolId, receiptNumber: data.originalReceiptNo, status: "Success" },
+      select: { paymentMode: true }
+    });
+    if (!originalCollection) {
+      throw new Error("ORIGINAL_RECEIPT_NOT_FOUND: No successful collection matches receipt number " + data.originalReceiptNo);
+    }
+
+    // Determine correct cash/bank account based on original payment mode
+    const onlineModes = ["Razorpay", "Bank Transfer", "Card", "Bank QR", "Cheque", "UPI"];
+    const refundAccountCode = onlineModes.includes(originalCollection.paymentMode) ? "1120" : "1110";
+
     // 2. Atomic Transaction
     const result = await prisma.$transaction(async (tx: any) => {
       const creditNote = await tx.creditNote.create({
@@ -43,20 +56,21 @@ export async function createCreditNoteAction(data: {
         }
       });
 
-      // 3. Accounting Integration (V3 Logic)
-      // Debit: Revenue (4100 / 4110), Credit: Cash/Bank (1110)
-      const transRevAcc = await tx.chartOfAccount.findFirst({ 
-        where: { schoolId: context.schoolId, accountCode: "4100" } 
-      });
-      const cashAcc = await tx.chartOfAccount.findFirst({ 
-        where: { schoolId: context.schoolId, accountCode: "1110" } 
-      });
+      // 3. Accounting Integration (F9 fix)
+      // Debit: Revenue (4100), Credit: Cash/Bank (correct account based on payment mode)
+      const [transRevAcc, cashAcc, activeFY] = await Promise.all([
+        tx.chartOfAccount.findFirst({ where: { schoolId: context.schoolId, accountCode: "4100" } }),
+        tx.chartOfAccount.findFirst({ where: { schoolId: context.schoolId, accountCode: refundAccountCode } }),
+        tx.financialYear.findFirst({ where: { schoolId: context.schoolId, isCurrent: true } })
+      ]);
+
+      if (!activeFY) throw new Error("No active Financial Year configured for this school.");
 
       if (transRevAcc && cashAcc) {
         await tx.journalEntry.create({
           data: {
             schoolId: context.schoolId,
-            financialYearId: "FY2026",
+            financialYearId: activeFY.id,
             entryType: "CREDIT_NOTE",
             totalDebit: data.amount,
             totalCredit: data.amount,

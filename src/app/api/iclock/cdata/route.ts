@@ -2,6 +2,11 @@ import { NextRequest, NextResponse } from "next/server";
 import { prismaBypass } from "@/lib/prisma";
 import { AttendanceServiceV21 } from "@/lib/services/v2-1-attendance-service";
 
+function toISTMinutes(date: Date): number {
+  const ist = new Date(date.toLocaleString("en-US", { timeZone: "Asia/Kolkata" }));
+  return ist.getHours() * 60 + ist.getMinutes();
+}
+
 export const dynamic = "force-dynamic";
 
 /**
@@ -157,8 +162,8 @@ export async function POST(req: NextRequest) {
         attendanceMap.set(`${dateKey}_${att.staffId}`, att);
       }
 
-      // Track unmapped punches to write them in a single batch at the end
-      const unmappedPunchesToLog: any[] = [];
+      // Track unmapped punches to batch-write to DB at the end
+      const unmappedPunchesToLog: { biometricId: string; deviceCode: string; timestamp: Date; schoolId: string; branchId: string | null }[] = [];
 
       for (const punch of parsedPunches) {
         const { pin, timeStr, punchTime, dateStr, statusStr, punchDate } = punch;
@@ -167,12 +172,11 @@ export async function POST(req: NextRequest) {
         if (!staff) {
           console.warn(`[iClock CData] No staff found with biometricId: ${pin} for school: ${device.schoolId}`);
           unmappedPunchesToLog.push({
-            id: `unmapped-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
             biometricId: pin,
             deviceCode: sn,
-            timestamp: punchTime.toISOString(),
+            timestamp: punchTime,
             schoolId: device.schoolId,
-            branchId: device.branchId
+            branchId: device.branchId || null
           });
           continue;
         }
@@ -214,7 +218,7 @@ export async function POST(req: NextRequest) {
           if (existing && existing.checkIn) {
             // Already checked in, skip or update to earlier check-in if valid
             if (punchTime < existing.checkIn) {
-              const checkInMinutes = punchTime.getHours() * 60 + punchTime.getMinutes();
+              const checkInMinutes = toISTMinutes(punchTime);
               const policy = staff.attendancePolicy;
               const startMinutes = policy?.startMinutes ?? 540;
               const gracePeriod = policy?.gracePeriod ?? 15;
@@ -234,7 +238,7 @@ export async function POST(req: NextRequest) {
             }
           } else {
             // Create brand new punch in
-            const checkInMinutes = punchTime.getHours() * 60 + punchTime.getMinutes();
+            const checkInMinutes = toISTMinutes(punchTime);
             const policy = staff.attendancePolicy;
             const startMinutes = policy?.startMinutes ?? 540;
             const gracePeriod = policy?.gracePeriod ?? 15;
@@ -288,31 +292,13 @@ export async function POST(req: NextRequest) {
         successCount++;
       }
 
-      // Batch write unmapped punches at the end to prevent race condition file locks
+      // Batch write unmapped punches to DB (race-condition-safe)
       if (unmappedPunchesToLog.length > 0) {
         try {
-          const fs = require('fs');
-          const path = require('path');
-          const dir = path.join(process.cwd(), 'scratch');
-          if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-          const filePath = path.join(dir, 'unmapped-punches.json');
-          let punchesList = [];
-          if (fs.existsSync(filePath)) {
-            try {
-              punchesList = JSON.parse(fs.readFileSync(filePath, 'utf8') || "[]");
-            } catch (e) {
-              punchesList = [];
-            }
-          }
-          punchesList.push(...unmappedPunchesToLog);
-          if (punchesList.length > 100) punchesList = punchesList.slice(punchesList.length - 100);
-          
-          const tempPath = filePath + '.tmp';
-          fs.writeFileSync(tempPath, JSON.stringify(punchesList, null, 2), 'utf8');
-          fs.renameSync(tempPath, filePath);
-          console.log(`📝 [CData] Batch logged ${unmappedPunchesToLog.length} unmapped punches.`);
+          await prismaBypass.biometricPunchLog.createMany({ data: unmappedPunchesToLog });
+          console.log(`📝 [CData] Logged ${unmappedPunchesToLog.length} unmapped punches to DB.`);
         } catch (err) {
-          console.error('Failed to batch log unmapped punches:', err);
+          console.error('Failed to log unmapped punches to DB:', err);
         }
       }
 

@@ -1255,6 +1255,8 @@ model StaffAttendance {
   status         String
   checkIn        DateTime?
   checkOut       DateTime?
+  claimedCheckIn DateTime?
+  isSelfReported Boolean?  @default(false)
   schoolId       String?
   branchId       String?
   isFaceVerified Boolean?  @default(false)
@@ -1973,6 +1975,19 @@ model StaffFaceProfile {
   faceId   String
   metadata Json?
   staff    Staff  @relation(fields: [staffId], references: [id])
+}
+
+model BiometricPunchLog {
+  id          String   @id @default(uuid())
+  biometricId String
+  deviceCode  String
+  timestamp   DateTime
+  schoolId    String
+  branchId    String?
+  createdAt   DateTime @default(now())
+
+  @@index([schoolId, branchId])
+  @@index([timestamp])
 }
 
 model BulkPayoutAuditRecord {

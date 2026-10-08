@@ -1,6 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prismaBypass } from "@/lib/prisma";
 import { decrypt } from "@/lib/auth/session";
+
+function toISTMinutes(date: Date): number {
+  const ist = new Date(date.toLocaleString("en-US", { timeZone: "Asia/Kolkata" }));
+  return ist.getHours() * 60 + ist.getMinutes();
+}
 import { cookies } from "next/headers";
 import redis from "@/lib/redis";
 import crypto from "crypto";
@@ -227,7 +232,7 @@ export async function POST(req: NextRequest) {
 
       // Create new Punch In record
       const checkInTime = new Date();
-      const checkInMinutes = checkInTime.getHours() * 60 + checkInTime.getMinutes();
+      const checkInMinutes = toISTMinutes(checkInTime);
       const isLate = checkInMinutes > lateThreshold;
       const punchStatus = isLate ? "Late" : "Present";
 

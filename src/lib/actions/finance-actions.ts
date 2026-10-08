@@ -845,17 +845,20 @@ export async function voidPaymentAction(collectionId: string, reason: string) {
           }
         });
 
-        // 3. ADJUST ACCOUNT BALANCES (Reverting the impact)
+        // 3. ADJUST ACCOUNT BALANCES (Reverting the impact) — F10 fix: split into two updates
         for (const line of originalLines) {
-           await tx.chartOfAccount.update({
-             where: { id: line.accountId },
-             data: {
-               currentBalance: {
-                 decrement: line.debit, // Revert the debit
-                 increment: line.credit // Revert the credit
-               }
-             }
-           });
+          if (Number(line.debit) > 0) {
+            await tx.chartOfAccount.update({
+              where: { id: line.accountId },
+              data: { currentBalance: { decrement: Number(line.debit) } }
+            });
+          }
+          if (Number(line.credit) > 0) {
+            await tx.chartOfAccount.update({
+              where: { id: line.accountId },
+              data: { currentBalance: { increment: Number(line.credit) } }
+            });
+          }
         }
       }
 
@@ -1402,6 +1405,14 @@ export async function verifyRazorpayPaymentAction(params: {
       throw new Error("Payment Verification Failed: Digital signature mismatch. Potential tampering detected.");
     }
 
+    // 1b. Verify amount against Razorpay's own record (F6 fix)
+    const rzpOrder = await razorpay.orders.fetch(params.razorpay_order_id);
+    const rzpAmountPaise = Number(rzpOrder.amount_paid ?? rzpOrder.amount);
+    const submittedPaise = Math.round((params.amountPaid + params.lateFeePaid + params.convenienceFee) * 100);
+    if (Math.abs(rzpAmountPaise - submittedPaise) > 100) {
+      throw new Error(`Amount mismatch: Razorpay ₹${rzpAmountPaise/100} vs submitted ₹${submittedPaise/100}`);
+    }
+
     // 2. Atomic Ledger Posting
     const result = await recordFeeCollection({
       studentId: params.studentId,
@@ -1447,6 +1458,15 @@ export async function verifyPublicRazorpayPaymentAction(params: {
 
     if (expectedSignature !== params.razorpay_signature) {
       throw new Error("Payment Verification Failed: Digital signature mismatch.");
+    }
+
+    // 1b. Verify amount against Razorpay's own record — signature only proves orderId+paymentId,
+    //     not the amount. A client could submit a ₹1 signature with a full-fee amount.
+    const rzpOrder = await razorpay.orders.fetch(params.razorpay_order_id);
+    const rzpAmountPaise = Number(rzpOrder.amount_paid ?? rzpOrder.amount);
+    const submittedAmountPaise = Math.round((params.amountPaid + (params.lateFeePaid || 0) + (params.convenienceFee || 0)) * 100);
+    if (Math.abs(rzpAmountPaise - submittedAmountPaise) > 100) {
+      throw new Error(`Payment Verification Failed: Amount mismatch. Razorpay: ₹${rzpAmountPaise / 100}, Submitted: ₹${submittedAmountPaise / 100}.`);
     }
 
     // 2. Load student to discover school context (NO SESSION NEEDED)
@@ -1792,10 +1812,15 @@ export async function getCollectionHistory(limit = 10) {
  */
 export async function generatePaymentLinkAction(studentId: string, termId: string) {
   try {
+    const secret = process.env.PAYMENT_LINK_SECRET || process.env.RAZORPAY_KEY_SECRET;
+    if (!secret) throw new Error("PAYMENT_LINK_SECRET not configured.");
+
     const payload = JSON.stringify({ studentId, termId, timestamp: Date.now() });
-    const token = Buffer.from(payload).toString("base64");
+    const data = Buffer.from(payload).toString("base64url");
+    const sig = crypto.createHmac("sha256", secret).update(data).digest("hex");
+    const token = `${data}.${sig}`;
+
     const baseUrl = process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
-    
     return { success: true, url: `${baseUrl}/pay/${token}` };
   } catch (error: any) {
     return { success: false, error: error.message };
@@ -1808,10 +1833,23 @@ export async function generatePaymentLinkAction(studentId: string, termId: strin
  * Fetches student name and school branding for the public payment portal.
  * SECURE: No sensitive IDs or phone numbers are exposed here.
  */
+function verifyPaymentLinkToken(token: string): { studentId: string; termId: string } {
+  const secret = process.env.PAYMENT_LINK_SECRET || process.env.RAZORPAY_KEY_SECRET;
+  if (!secret) throw new Error("PAYMENT_LINK_SECRET not configured.");
+  const dot = token.lastIndexOf(".");
+  if (dot === -1) throw new Error("Invalid token format.");
+  const data = token.slice(0, dot);
+  const sig = token.slice(dot + 1);
+  const expected = crypto.createHmac("sha256", secret).update(data).digest("hex");
+  if (!crypto.timingSafeEqual(Buffer.from(sig, "hex"), Buffer.from(expected, "hex"))) {
+    throw new Error("Invalid or tampered payment link.");
+  }
+  return JSON.parse(Buffer.from(data, "base64url").toString());
+}
+
 export async function getPublicPaymentDetails(token: string) {
   try {
-    const decoded = JSON.parse(Buffer.from(token, "base64").toString());
-    const { studentId, termId } = decoded;
+    const { studentId, termId } = verifyPaymentLinkToken(token);
 
     const student = await prisma.student.findUnique({
       where: { id: studentId },
@@ -1844,8 +1882,7 @@ export async function getPublicPaymentDetails(token: string) {
  */
 export async function validatePaymentGate(params: { token: string; admissionNumber: string }) {
   try {
-    const decoded = JSON.parse(Buffer.from(params.token, "base64").toString());
-    const { studentId, termId } = decoded;
+    const { studentId, termId } = verifyPaymentLinkToken(params.token);
 
     const student = await prisma.student.findFirst({
       where: { 

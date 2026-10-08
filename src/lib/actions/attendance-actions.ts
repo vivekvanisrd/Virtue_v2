@@ -143,12 +143,11 @@ export async function submitStudentAttendanceAction(records: {
 
         return prisma.studentAttendance.upsert({
           where: {
-            // Since we don't have a unique constraint on student+date+session, 
-            // we'll find existing and update, or create.
-            // For now, let's just create (simple version) or use a composite logic.
-            // Better: find unique by composite [studentId, date, session] if we had it.
-            // Let's use a non-atomic approach for now or assume ID is provided.
-            id: `ATT-${r.studentId}-${r.date}-${r.session || 'Morning'}`,
+            studentId_date_session: {
+              studentId: r.studentId,
+              date: attendanceDate,
+              session: r.session || "Morning",
+            }
           },
           update: {
             status: r.status,
@@ -156,7 +155,6 @@ export async function submitStudentAttendanceAction(records: {
             entryTime: r.entryTime ? new Date(r.entryTime) : null,
           },
           create: {
-            id: `ATT-${r.studentId}-${r.date}-${r.session || 'Morning'}`,
             studentId: r.studentId,
             schoolId: context.schoolId,
             classId: r.classId,
@@ -186,43 +184,6 @@ export async function submitStudentAttendanceAction(records: {
   }
 }
 
-/**
- * Fetch attendance stats for a specific class/section today.
- */
-export async function getAttendanceStatsAction(classId?: string, sectionId?: string, dateStr?: string) {
-  try {
-    const identity = await getSovereignIdentity();
-    if (!identity) throw new Error("SECURE_AUTH_REQUIRED: Operation restricted to verified personnel.");
-    const context = identity;
-     const date = dateStr ? new Date(dateStr) : new Date();
-     date.setHours(0, 0, 0, 0);
-
-     const records = await prisma.studentAttendance.findMany({
-        where: {
-           schoolId: context.schoolId,
-           classId: classId || undefined,
-           sectionId: sectionId || undefined,
-           date: date
-        },
-        include: { student: true }
-     });
-
-     const present = records.filter((r: any) => r.status === "Present").length;
-     const total = records.length;
-
-     return { 
-        success: true, 
-        data: {
-           present,
-           absent: total - present,
-           total,
-           percentage: total > 0 ? (present / total) * 100 : 0
-        }
-     };
-  } catch (e) {
-     return { success: false, error: "Failed to fetch stats." };
-  }
-}
 /**
  * Professional Staff Attendance: Bulk saves staff entries with timings.
  */
@@ -254,8 +215,7 @@ export async function submitStaffAttendanceAction(records: {
 
         return prisma.staffAttendance.upsert({
           where: {
-            // Composite deterministic ID for daily run
-            id: `STAFF-${r.staffId}-${r.date}`,
+            staffId_date: { staffId: r.staffId, date: attendanceDate }
           },
           update: {
             status: r.status,
@@ -263,7 +223,6 @@ export async function submitStaffAttendanceAction(records: {
             checkOut: parseTime(r.checkOut),
           },
           create: {
-            id: `STAFF-${r.staffId}-${r.date}`,
             staffId: r.staffId,
             schoolId: identity.schoolId,   // 🔒 Tenancy injection
             branchId: identity.branchId,   // 🔒 Tenancy injection

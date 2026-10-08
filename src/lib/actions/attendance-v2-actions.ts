@@ -63,9 +63,11 @@ export async function submitFaceAttendanceAction(imageBase64: string) {
     if (!identity) throw new Error("UNAUTHORIZED_ACCESS");
 
     const result = await FaceService.verifyStaffFace(imageBase64);
-    if (!result.success || !result.staffId) throw new Error("Face Verification Failed: Low Confidence");
+    if (!result.success) throw new Error(result.error || "Face Verification Failed");
+    const staffId = (result as any).staffId;
+    if (!staffId) throw new Error("Face Verification Failed: Could not identify staff member");
 
-    const markResult = await AttendanceServiceV21.markAttendance(result.staffId, new Date(), "FACE");
+    const markResult = await AttendanceServiceV21.markAttendance(staffId, new Date(), "FACE");
     
     revalidatePath("/dashboard");
     return { success: true, data: markResult };
@@ -567,13 +569,6 @@ export async function deleteBiometricDeviceAction(deviceId: string) {
 
 export async function getRecentBiometricPunchesAction() {
   try {
-    try {
-      const fs = require('fs');
-      const path = require('path');
-      const logFile = path.join(process.cwd(), 'scratch', 'kiosk-calls.log');
-      fs.appendFileSync(logFile, `[${new Date().toISOString()}] getRecentBiometricPunchesAction called\n`, 'utf8');
-    } catch (e) {}
-
     const identity = await getSovereignIdentity();
     if (!identity || !identity.branchId) throw new Error("UNAUTHORIZED_ACCESS");
 
@@ -629,42 +624,33 @@ export async function getRecentBiometricPunchesAction() {
       return logs;
     });
 
-    // --- READ UNMAPPED PUNCHES FROM FILE ---
+    // --- READ UNMAPPED PUNCHES FROM DB ---
     let unmappedLogs: any[] = [];
     try {
-      const fs = require('fs');
-      const path = require('path');
-      const filePath = path.join(process.cwd(), 'scratch', 'unmapped-punches.json');
-      if (fs.existsSync(filePath)) {
-        let list = [];
-        try {
-          const raw = fs.readFileSync(filePath, 'utf8');
-          list = JSON.parse(raw || "[]");
-        } catch (parseErr) {
-          console.warn("Failed to parse unmapped-punches.json:", parseErr);
-          list = [];
-        }
-        
-        // Filter for this institution and branch
-        const filtered = list.filter((p: any) => 
-          p.schoolId === identity.schoolId && 
-          p.branchId === identity.branchId
-        );
-        
-        const { format: formatFn } = require('date-fns');
-        unmappedLogs = filtered.map((p: any) => ({
-          id: p.id,
-          name: `Unmapped Biometric PIN: ${p.biometricId}`,
-          code: `NOT FOUND`,
-          time: formatFn(new Date(p.timestamp), "hh:mm a"),
-          rawTime: new Date(p.timestamp),
-          type: "IN",
-          status: "Warning",
-          remarks: `Biometric scan on device ${p.deviceCode} (ID not mapped to any staff member)`
-        }));
-      }
+      const { prismaBypass } = await import("@/lib/prisma");
+      const { format: formatFn } = require('date-fns');
+      const todayStart = new Date(); todayStart.setHours(0, 0, 0, 0);
+      const dbUnmapped = await prismaBypass.biometricPunchLog.findMany({
+        where: {
+          schoolId: identity.schoolId,
+          branchId: identity.branchId || undefined,
+          timestamp: { gte: todayStart }
+        },
+        orderBy: { timestamp: "desc" },
+        take: 20
+      });
+      unmappedLogs = dbUnmapped.map((p: any) => ({
+        id: `unmapped-${p.id}`,
+        name: `Unmapped Biometric PIN: ${p.biometricId}`,
+        code: `NOT FOUND`,
+        time: formatFn(new Date(p.timestamp), "hh:mm a"),
+        rawTime: new Date(p.timestamp),
+        type: "IN",
+        status: "Warning",
+        remarks: `Biometric scan on device ${p.deviceCode} (ID not mapped to any staff member)`
+      }));
     } catch (e) {
-      console.error('Error reading unmapped punches:', e);
+      console.error('Error reading unmapped punches from DB:', e);
     }
 
     const combined = [...formatted, ...unmappedLogs];
@@ -678,50 +664,33 @@ export async function getRecentBiometricPunchesAction() {
 
 export async function getKioskPunchDetailsAction(punchId: string) {
   try {
-    try {
-      const fs = require('fs');
-      const path = require('path');
-      const logFile = path.join(process.cwd(), 'scratch', 'kiosk-calls.log');
-      fs.appendFileSync(logFile, `[${new Date().toISOString()}] getKioskPunchDetailsAction called for ${punchId}\n`, 'utf8');
-    } catch (e) {}
-
     const identity = await getSovereignIdentity();
     if (!identity || !identity.branchId) throw new Error("UNAUTHORIZED_ACCESS");
 
-    // Case A: Unmapped punch (stored in scratch file)
+    // Case A: Unmapped punch (stored in DB BiometricPunchLog)
     if (punchId.startsWith("unmapped-")) {
-      const fs = require('fs');
-      const path = require('path');
-      const filePath = path.join(process.cwd(), 'scratch', 'unmapped-punches.json');
-      if (fs.existsSync(filePath)) {
-        let list = [];
-        try {
-          const raw = fs.readFileSync(filePath, 'utf8');
-          list = JSON.parse(raw || "[]");
-        } catch (parseErr) {
-          list = [];
-        }
-        const punch = list.find((p: any) => p.id === punchId);
-        if (punch) {
-          const { format } = require('date-fns');
-          return {
-            success: true,
-            data: {
-              id: punch.id,
-              name: "Unmapped Biometric PIN",
-              code: "NOT REGISTERED",
-              biometricId: punch.biometricId,
-              time: format(new Date(punch.timestamp), "hh:mm a"),
-              type: "IN",
-              status: "Warning",
-              remarks: `PIN ${punch.biometricId} not mapped to any staff profile`,
-              photoUrl: null,
-              lateCount: 0,
-              lateMinutes: 0,
-              isUnmapped: true
-            }
-          };
-        }
+      const { prismaBypass } = await import("@/lib/prisma");
+      const { format } = require('date-fns');
+      const dbId = punchId.replace("unmapped-", "");
+      const punch = await prismaBypass.biometricPunchLog.findUnique({ where: { id: dbId } });
+      if (punch) {
+        return {
+          success: true,
+          data: {
+            id: punchId,
+            name: "Unmapped Biometric PIN",
+            code: "NOT REGISTERED",
+            biometricId: punch.biometricId,
+            time: format(new Date(punch.timestamp), "hh:mm a"),
+            type: "IN",
+            status: "Warning",
+            remarks: `PIN ${punch.biometricId} not mapped to any staff profile`,
+            photoUrl: null,
+            lateCount: 0,
+            lateMinutes: 0,
+            isUnmapped: true
+          }
+        };
       }
       throw new Error("PUNCH_NOT_FOUND");
     }

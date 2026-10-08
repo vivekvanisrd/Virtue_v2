@@ -1,5 +1,16 @@
 import React from "react";
+import type { Metadata } from "next";
 import { getGuardianIdentity } from "@/lib/auth/guardian-backbone";
+
+export const metadata: Metadata = {
+  manifest: "/parent-manifest.json",
+  themeColor: "#7c3aed",
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: "black-translucent",
+    title: "Parent Portal",
+  },
+};
 import { getGuardianSiblingsAction } from "@/lib/actions/guardian-auth-actions";
 import { redirect } from "next/navigation";
 import { LogOut, GraduationCap, ShieldAlert } from "lucide-react";

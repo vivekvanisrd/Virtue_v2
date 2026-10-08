@@ -42,15 +42,7 @@ export class FaceService {
    */
   static async verifyStaffFace(imageBase64: string) {
      if (!AZURE_KEY) {
-        console.warn("[FaceService] Azure Key missing. Using MOCK verification.");
-        // In mock mode, we just return the first staff found (for testing UI)
-        const profile = await prisma.staffFaceProfile.findFirst();
-        return { 
-           success: true, 
-           confidence: 0.98, 
-           staffId: profile?.staffId, 
-           isMock: true 
-        };
+        return { success: false, error: "Face recognition is not configured for this school." };
      }
 
      try {
@@ -58,7 +50,7 @@ export class FaceService {
         // 1. Detect Face (capture faceId from image)
         // 2. Identify Person in PersonGroup
         // 3. Return top match
-        return { success: false, error: "Azure logic integration pending keys." };
+        return { success: false, error: "Azure face recognition integration pending." };
      } catch (error: any) {
         return { success: false, error: error.message };
      }

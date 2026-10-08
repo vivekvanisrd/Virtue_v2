@@ -54,7 +54,7 @@ export function usePushNotifications() {
       // Use placeholder Application Server VAPID Key (replace with real one later)
       const sub = await reg.pushManager.subscribe({
         userVisibleOnly: true,
-        applicationServerKey: "BEl62Obmq62TWH5W7N9NrO4Cg2nC_" // stub VAPID Key
+        applicationServerKey: process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY
       });
       setSubscription(sub);
       await syncDeviceWithServer(sub);
