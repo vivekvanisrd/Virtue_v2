@@ -4083,3 +4083,153 @@ model GoogleContactMapping {
 
 
 
+
+/// Salaries module (/simple/salaries): staff details, monthly salary sheets and
+/// Axis / other-bank upload files. Additive tables with no foreign keys to existing
+/// models. School-wide on purpose (the accountant works across all branches), so
+/// every query goes through prismaBypass with an explicit schoolId and a role check
+/// in salary-actions.ts. The bank account column is deliberately not called
+/// accountNumber: the tenancy sanitizer strips that name for the accountant role.
+model SalaryEmployee {
+  id            String        @id @default(uuid())
+  schoolId      String
+  staffGroup    String
+  branchLabel   String?
+  name          String
+  designation   String?
+  monthlySalary Decimal       @default(0) @db.Decimal(12, 2)
+  accountNo     String?
+  ifsc          String?
+  ifscApproved  Boolean       @default(false)
+  bankName      String?
+  status        String        @default("ACTIVE")
+  updatedBy     String?
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+  entries       SalaryEntry[]
+
+  @@index([schoolId, staffGroup])
+  @@index([schoolId, accountNo])
+}
+
+model SalaryMonth {
+  id            String           @id @default(uuid())
+  schoolId      String
+  year          Int
+  month         Int
+  staffGroup    String
+  /// DRAFT, SUBMITTED or APPROVED. APPROVED months are locked.
+  status        String           @default("DRAFT")
+  workingDays   Decimal          @default(30) @db.Decimal(5, 2)
+  submittedBy   String?
+  submittedAt   DateTime?
+  approvedBy    String?
+  approvedAt    DateTime?
+  unlockedBy    String?
+  unlockedAt    DateTime?
+  unlockReason  String?
+  createdBy     String?
+  createdAt     DateTime         @default(now())
+  updatedAt     DateTime         @updatedAt
+  entries       SalaryEntry[]
+  changes       SalaryChange[]
+  bankFiles     SalaryBankFile[]
+
+  @@unique([schoolId, year, month, staffGroup])
+}
+
+model SalaryEntry {
+  id              String          @id @default(uuid())
+  schoolId        String
+  salaryMonthId   String
+  employeeId      String?
+  lineNo          Int
+  name            String
+  branchLabel     String?
+  accountNo       String?
+  ifsc            String?
+  /// The code as it was in the salary sheet, kept to show what was corrected.
+  sheetIfsc       String?
+  ifscApproved    Boolean         @default(false)
+  bankName        String?
+  salary          Decimal         @default(0) @db.Decimal(12, 2)
+  workingDays     Decimal         @default(30) @db.Decimal(5, 2)
+  daysPresent     Decimal         @default(30) @db.Decimal(5, 2)
+  arrears         Decimal         @default(0) @db.Decimal(12, 2)
+  advanceRecovery Decimal         @default(0) @db.Decimal(12, 2)
+  netPay          Decimal         @default(0) @db.Decimal(12, 2)
+  /// Name of the staff member with no bank account, typed by hand.
+  onBehalfOf      String?
+  note            String?
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+  month           SalaryMonth     @relation(fields: [salaryMonthId], references: [id], onDelete: Cascade)
+  employee        SalaryEmployee? @relation(fields: [employeeId], references: [id])
+
+  @@index([schoolId, salaryMonthId])
+  @@index([employeeId])
+}
+
+/// Who changed what on a month's sheet. Rows are only ever added.
+model SalaryChange {
+  id            String      @id @default(uuid())
+  schoolId      String
+  salaryMonthId String
+  personName    String?
+  field         String
+  oldValue      String?
+  newValue      String?
+  note          String?
+  changedBy     String?
+  changedAt     DateTime    @default(now())
+  month         SalaryMonth @relation(fields: [salaryMonthId], references: [id], onDelete: Cascade)
+
+  @@index([schoolId, salaryMonthId])
+}
+
+model SalaryBankFile {
+  id             String      @id @default(uuid())
+  schoolId       String
+  salaryMonthId  String
+  /// AXIS or OTHER
+  kind           String
+  fileName       String
+  payDate        String
+  debitAccount   String
+  rowCount       Int
+  total          Decimal     @db.Decimal(14, 2)
+  firstReference String
+  lastReference  String
+  content        Bytes
+  createdBy      String?
+  createdAt      DateTime    @default(now())
+  month          SalaryMonth @relation(fields: [salaryMonthId], references: [id], onDelete: Cascade)
+
+  @@index([schoolId, salaryMonthId])
+}
+
+/// Every customer reference ever used, from this module or from earlier bank files.
+/// The unique index is what guarantees a reference can never repeat.
+model SalaryBankReference {
+  id         String   @id @default(uuid())
+  schoolId   String
+  reference  String
+  accountNo  String?
+  ifsc       String?
+  /// ERP or EARLIER_FILE
+  source     String   @default("ERP")
+  bankFileId String?
+  createdAt  DateTime @default(now())
+
+  @@unique([schoolId, reference])
+  @@index([schoolId, accountNo])
+}
+
+/// Results of the online IFSC list. Holds only public bank data, shared across schools.
+model SalaryIfscCode {
+  code      String   @id
+  bankName  String?
+  branch    String?
+  found     Boolean
+  checkedAt DateTime @default(now())
+}

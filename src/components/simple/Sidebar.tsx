@@ -31,6 +31,7 @@ const NAV_GROUPS: { label: string; links: { href: string; label: string }[] }[] 
     links: [
       { href: "/simple/staff-attendance", label: "Staff attendance" },
       { href: "/simple/payroll", label: "Payroll" },
+      { href: "/simple/salaries", label: "Salaries" },
     ],
   },
   {

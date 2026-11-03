@@ -9,6 +9,7 @@ const SECTIONS = [
   { id: "sheet-sync", title: "Sheet sync" },
   { id: "staff-attendance", title: "Staff attendance" },
   { id: "payroll", title: "Payroll" },
+  { id: "salaries", title: "Salaries and bank files" },
   { id: "faq", title: "Frequently asked questions" },
 ];
 
@@ -246,6 +247,49 @@ export default function HelpPage() {
             wrong (the device was offline, someone forgot to punch), mark or correct it by hand — pick the date, the
             correct status, and optionally a check-in/check-out time. Corrected days are tracked as an override, separate
             from a real device punch.
+          </P>
+        </Section>
+
+        <Section id="salaries" title="Salaries and bank files">
+          <P>
+            <strong>Salaries</strong> is where the Accountant enters each month's staff and sub staff salaries, the Owner approves them from
+            anywhere, and the Axis and other bank upload files are made. Only the Owner and Accountant can open it, and it covers all
+            branches. Staff and sub staff have separate sheets and separate bank files.
+          </P>
+          <P>
+            <strong>Starting a month.</strong> Choose the group and salary month. Either press <strong>Start this month</strong>, which lists
+            everyone in Staff details at full days, or use <strong>Load salary sheet</strong> to read an Excel sheet. You see what was read
+            and its total before anything is saved. Anyone paid above or below the days calculation gets arrears or advance recovery
+            filled in with a note to confirm, so the net always equals the sheet.
+          </P>
+          <P>The net pay on each line is worked out for you, to the nearest rupee:</P>
+          <Ul>
+            <li><strong>Salary ÷ working days × days present</strong>, plus <strong>arrears</strong>, minus <strong>advance recovery</strong>.</li>
+            <li><strong>Advance recovery</strong> is typed by hand each month. It is never deducted automatically.</li>
+            <li><strong>On behalf of</strong>: when someone receives pay for a staff member with no bank account, keep the account holder's name on the line and type the staff member's name here.</li>
+            <li><strong>+ Line</strong> adds a second salary for the same person. It goes to the bank as a separate payment.</li>
+          </Ul>
+          <P>
+            Changing a salary, arrears or advance recovery needs a short note. The <strong>Changes</strong> button shows every change with the
+            old value, new value, note, and who made it. A salary changed here applies to that month only. To change it for the coming
+            months, edit it in <strong>Staff details</strong>. Corrected names and bank details carry forward by themselves.
+          </P>
+          <P>
+            <strong>IFSC codes.</strong> <strong>Check IFSC codes</strong> looks up each code in the online IFSC list, sending only the code.
+            Red lines must be fixed before approval: a wrong format, an old bank code, or a code not in the list. Where the correct code is known, a button offers it.
+          </P>
+          <P>
+            <strong>Approval.</strong> The Accountant presses <strong>Send to Owner</strong>. The Owner checks the sheet and presses{" "}
+            <strong>Approve and lock</strong>. After that nobody can change it unless the Owner unlocks it and gives a reason.
+          </P>
+          <P>
+            <strong>Bank files.</strong> After approval the Owner chooses a payment date, which must be today or later, and presses{" "}
+            <strong>Create Axis and other bank files</strong>. IFSC codes starting UTIB go to the Axis file and the rest to the other bank file.
+            Every customer reference is permanent and never repeats. Creating files again always gives new references, so upload only the
+            latest files. Upload to the bank by hand as usual. This page does not send money.
+          </P>
+          <P>
+            <strong>Earlier bank files</strong> (Owner only) records references from files made outside this page, so they are never used again.
           </P>
         </Section>
 
