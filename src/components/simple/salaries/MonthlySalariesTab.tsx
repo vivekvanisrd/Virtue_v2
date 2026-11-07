@@ -273,7 +273,7 @@ export function MonthlySalariesTab({ canApprove, branches, today, debitAccount: 
     if (!month || !canApprove) return;
     const wasApproved = month.status === "APPROVED";
     setAsk({
-      title: wasApproved ? "Unlock this month" : "Send back to the Accountant",
+      title: wasApproved ? "Unlock this month" : "Send back for changes",
       message: wasApproved && month.bankFiles.length ? "Bank files were already made for this month. If you change amounts, make new bank files, and upload only the new ones." : undefined,
       label: "Reason",
       confirmText: wasApproved ? "Unlock" : "Send back",

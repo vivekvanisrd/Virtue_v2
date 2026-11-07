@@ -38,7 +38,8 @@ import { readEarlierBankFile, readSalarySheet, SalarySheetError, type SheetRow }
 import { writeAxisFile, writeOtherBanksFile, type BankRow } from "@/lib/salary/bank-files";
 import { rowsToXlsxBuffer } from "./export-xlsx";
 
-const ENTRY_ROLES = new Set(["OWNER", "DEVELOPER", "PLATFORM_ADMIN", "ACCOUNTANT"]);
+// Principals, vice principals and fee collectors enter salaries too; only owners approve.
+const ENTRY_ROLES = new Set(["OWNER", "DEVELOPER", "PLATFORM_ADMIN", "ACCOUNTANT", "PRINCIPAL", "VICE_PRINCIPAL", "FEE_COLLECTOR"]);
 const APPROVER_ROLES = new Set(["OWNER", "DEVELOPER", "PLATFORM_ADMIN"]);
 const DEBIT_SETTING_KEY = "simple_salary_debit_account";
 const IFSC_LOOKUP_URL = "https://ifsc.razorpay.com/";
@@ -49,7 +50,7 @@ const fail = (error: unknown, fallback: string): Fail => ({ success: false, erro
 
 async function requireEntry() {
   const identity = await requireIdentity();
-  if (!ENTRY_ROLES.has(identity.role)) throw new Error("Only the Owner or Accountant can open salaries.");
+  if (!ENTRY_ROLES.has(identity.role)) throw new Error("Only the Owner, Principals, Vice Principals, Fee Collectors or the Accountant can open salaries.");
   if (!identity.schoolId || identity.schoolId === "PLATFORM") throw new Error("Choose a school first.");
   return identity;
 }

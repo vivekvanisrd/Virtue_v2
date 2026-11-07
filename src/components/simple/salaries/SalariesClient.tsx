@@ -14,7 +14,7 @@ const TOUR_STEPS: TourStep[] = [
   { target: '[data-tour="salary-load"]', title: "Load a salary sheet", body: "Choose an Excel salary sheet and check what was read before loading it. New people are added to Staff details. You can also start a month straight from Staff details." },
   { target: '[data-tour="salary-table"]', title: "Type the month's details", body: "Net pay is salary divided by working days, times days present, plus arrears, minus advance recovery, to the nearest rupee. Advance recovery is typed by hand. If someone received pay for a staff member with no bank account, type that staff member's name under On behalf of." },
   { target: '[data-tour="salary-save"]', title: "Save your changes", body: "Changing salary, arrears or advance recovery needs a short note. Every change is recorded with who made it, under the Changes button." },
-  { target: '[data-tour="salary-approve"]', title: "Owner approves", body: "The Accountant sends the month to the Owner. Approving locks it. Lines marked in red must be fixed first." },
+  { target: '[data-tour="salary-approve"]', title: "Owner approves", body: "The month is sent to the Owner. Approving locks it. Lines marked in red must be fixed first." },
   { target: '[data-tour="salary-bank"]', title: "Bank files", body: "After approval, the Owner chooses a payment date of today or later and creates the Axis and other bank files. Customer references never repeat." },
 ];
 

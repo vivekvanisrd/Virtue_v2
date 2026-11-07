@@ -252,9 +252,10 @@ export default function HelpPage() {
 
         <Section id="salaries" title="Salaries and bank files">
           <P>
-            <strong>Salaries</strong> is where the Accountant enters each month's staff and sub staff salaries, the Owner approves them from
-            anywhere, and the Axis and other bank upload files are made. Only the Owner and Accountant can open it, and it covers all
-            branches. Staff and sub staff have separate sheets and separate bank files.
+            <strong>Salaries</strong> is where each month's staff and sub staff salaries are entered, the Owner approves them from
+            anywhere, and the Axis and other bank upload files are made. Owners, Principals, Vice Principals, Fee Collectors and the
+            Accountant can open it and enter salaries; only an Owner can approve, unlock or make bank files. It covers all
+            branches, so everyone who can open it sees every branch's salaries. Staff and sub staff have separate sheets and separate bank files.
           </P>
           <P>
             <strong>Starting a month.</strong> Choose the group and salary month. Either press <strong>Start this month</strong>, which lists
@@ -279,7 +280,7 @@ export default function HelpPage() {
             Red lines must be fixed before approval: a wrong format, an old bank code, or a code not in the list. Where the correct code is known, a button offers it.
           </P>
           <P>
-            <strong>Approval.</strong> The Accountant presses <strong>Send to Owner</strong>. The Owner checks the sheet and presses{" "}
+            <strong>Approval.</strong> Whoever entered the month presses <strong>Send to Owner</strong>. The Owner checks the sheet and presses{" "}
             <strong>Approve and lock</strong>. After that nobody can change it unless the Owner unlocks it and gives a reason.
           </P>
           <P>
