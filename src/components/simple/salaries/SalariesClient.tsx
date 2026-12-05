@@ -16,7 +16,7 @@ const TOUR_STEPS: TourStep[] = [
   { target: '[data-tour="salary-summary"]', title: "Totals and duplicates", body: "What to pay, the Axis and other bank totals, lines to fix, and the number of duplicates: the same account paid twice, or one name on two accounts. Tick Only duplicates to see just those lines." },
   { target: '[data-tour="salary-table"]', title: "Type the month's details", body: "Net pay is salary divided by working days, times days present, plus arrears, minus advance recovery, to the nearest rupee. Advance recovery is typed by hand. If someone received pay for a staff member with no bank account, type that staff member's name under On behalf of. Reason can stay blank." },
   { target: '[data-tour="salary-save"]', title: "Save your changes", body: "Changing salary, arrears or advance recovery needs a short reason. Every change is recorded with who made it, under the Changes button." },
-  { target: '[data-tour="salary-approve"]', title: "Owner approves", body: "The month is sent to the Owner. Approving locks it. Lines marked in red must be fixed first." },
+  { target: '[data-tour="salary-approve"]', title: "Owner approves", body: "The month is sent to the Owner. Approving locks it. Lines marked in red must be fixed first. To correct an approved month, press Unlock to change and give the reason; the Owner approves it again." },
   { target: '[data-tour="salary-bank"]', title: "Bank files", body: "After approval, the Owner chooses a payment date of today or later and creates the Axis and other bank files. Customer references never repeat." },
 ];
 

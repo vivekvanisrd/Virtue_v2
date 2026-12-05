@@ -254,7 +254,7 @@ export default function HelpPage() {
           <P>
             <strong>Salaries</strong> is where each month's staff and sub staff salaries are entered, the Owner approves them from
             anywhere, and the Axis and other bank upload files are made. Owners, Principals, Vice Principals, Fee Collectors and the
-            Accountant can open it and enter salaries; only an Owner can approve, unlock or make bank files. It covers all
+            Accountant can open it, enter salaries and unlock an approved month to correct it; only an Owner can approve or make bank files. It covers all
             branches, so everyone who can open it sees every branch's salaries. Staff and sub staff have separate sheets and separate bank files.
           </P>
           <P>
@@ -265,6 +265,13 @@ export default function HelpPage() {
             can be loaded too, to check what was paid; an Axis file has no IFSC, so each one is taken from Staff details. You see every line read, each
             file's total, and the duplicates, before anything is saved. Anyone paid above or below the days calculation gets arrears or
             advance recovery filled in with a reason to confirm, so the net always equals the sheet.
+          </P>
+          <P>
+            <strong>Correcting an approved month.</strong> Anyone who enters salaries can press <strong>Unlock to change</strong> and type
+            the reason, for example when a corrected file comes from a branch. The month opens again: load the new files (all of them
+            together, because loading replaces the month's lines) or correct lines, then press <strong>Send to Owner</strong>. Only the
+            Owner can approve it again and make new bank files, with new references. If bank files were already made, the page says so
+            in red: if they were uploaded to the bank, those people are already paid, so upload new files only if nobody is paid twice.
           </P>
           <P>
             <strong>Duplicates.</strong> A line is a duplicate when its account is paid on another line (in either group's sheet that month),

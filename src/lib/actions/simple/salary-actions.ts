@@ -343,6 +343,7 @@ async function loadMonthView(schoolId: string, key: MonthKey, fetchOnline = fals
     approvedBy: month.approvedBy as string | null,
     approvedAt: month.approvedAt ? month.approvedAt.toISOString() : null,
     unlockReason: month.unlockReason as string | null,
+    unlockedBy: (month.unlockedBy as string | null) ?? null,
     entries,
     bankFiles: (bankFiles as any[]).map((f: any) => ({
       id: f.id as string,
@@ -741,12 +742,18 @@ export async function approveSalaryMonth(monthId: string) {
   }
 }
 
-/** Sends a submitted month back, or unlocks an approved one. Either way it needs a reason. */
+/**
+ * Sends a submitted month back, or unlocks an approved one, with a reason. Principals, vice
+ * principals, fee collectors and the accountant may unlock too, to load a corrected file;
+ * only an Owner can approve it again and make bank files, so no money moves without the Owner.
+ */
 export async function reopenSalaryMonth(monthId: string, reason: string) {
   try {
-    const identity = await requireApprover();
+    const identity = await requireEntry();
     const month = await prisma.salaryMonth.findFirst({ where: { id: monthId, schoolId: identity.schoolId } });
     if (!month) return { success: false as const, error: "This month was not found." };
+    if (month.status === "DRAFT") return { success: false as const, error: "This month is already open for changes." };
+    if (month.status === "SUBMITTED" && !APPROVER_ROLES.has(identity.role)) return { success: false as const, error: "This month is waiting for the Owner. You can still correct its lines." };
     const why = clean(reason);
     if (!why) return { success: false as const, error: "Please write the reason." };
     await prisma.$transaction([

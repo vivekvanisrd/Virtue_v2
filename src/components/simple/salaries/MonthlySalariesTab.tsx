@@ -280,12 +280,23 @@ export function MonthlySalariesTab({ canApprove, branches, today, debitAccount: 
   }
 
   function askReopen() {
-    if (!month || !canApprove) return;
+    if (!month) return;
     const wasApproved = month.status === "APPROVED";
+    if (!wasApproved && !canApprove) return;
+    const files = month.bankFiles;
     setAsk({
       title: wasApproved ? "Unlock this month" : "Send back for changes",
-      message: wasApproved && month.bankFiles.length ? "Bank files were already made for this month. If you change amounts, make new bank files, and upload only the new ones." : undefined,
-      label: "Reason",
+      message: wasApproved
+        ? [
+            "The month opens for changes, for example to load a corrected file. The Owner must approve it again before new bank files can be made.",
+            files.length
+              ? `Bank files were already made for this month (${files.length} file${files.length === 1 ? "" : "s"}, ${rupees(files.reduce((sum, f) => sum + f.total, 0))}). If they were already uploaded to the bank, those people are paid: new bank files would pay them again.`
+              : "",
+          ]
+            .filter(Boolean)
+            .join(" ")
+        : undefined,
+      label: "Reason (for example: corrected file from the branch)",
       confirmText: wasApproved ? "Unlock" : "Send back",
       onConfirm: (reason) => run(() => reopenSalaryMonth(month.id, reason), wasApproved ? "Month unlocked." : "Sent back."),
     });
@@ -426,7 +437,17 @@ export function MonthlySalariesTab({ canApprove, branches, today, debitAccount: 
             </div>
           )}
 
-          {month.unlockReason && month.status !== "APPROVED" && <Banner kind="warn">Reopened by the Owner: {month.unlockReason}</Banner>}
+          {month.unlockReason && month.status !== "APPROVED" && (
+            <Banner kind="warn">
+              Unlocked{month.unlockedBy ? ` by ${month.unlockedBy}` : ""}: {month.unlockReason}
+            </Banner>
+          )}
+          {month.status !== "APPROVED" && month.bankFiles.length > 0 && (
+            <Banner kind="error">
+              Bank files were already made for this month ({month.bankFiles.length} file{month.bankFiles.length === 1 ? "" : "s"}, {rupees(month.bankFiles.reduce((sum, f) => sum + f.total, 0))}, last on{" "}
+              {new Date(month.bankFiles[0].createdAt).toLocaleDateString("en-IN")}). If those were uploaded to the bank, everyone in them is already paid: after approval, upload only the new files, and only if nobody is paid twice.
+            </Banner>
+          )}
 
           <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
             <input placeholder="Search name, account, IFSC, reason" value={search} onChange={(e) => setSearch(e.target.value)} style={{ ...inputStyle, flex: "1 1 220px" }} />
@@ -587,9 +608,9 @@ export function MonthlySalariesTab({ canApprove, branches, today, debitAccount: 
                   Approve and lock
                 </button>
               )}
-              {canApprove && month.status !== "DRAFT" && (
+              {(month.status === "APPROVED" || (canApprove && month.status === "SUBMITTED")) && (
                 <button type="button" onClick={askReopen} style={buttonStyle}>
-                  {month.status === "APPROVED" ? "Unlock" : "Send back"}
+                  {month.status === "APPROVED" ? "Unlock to change" : "Send back"}
                 </button>
               )}
               {month.status !== "APPROVED" && !canApprove && month.status === "SUBMITTED" && <span style={{ fontSize: 14, color: "#374151", alignSelf: "center" }}>You can still correct lines until the Owner approves.</span>}
