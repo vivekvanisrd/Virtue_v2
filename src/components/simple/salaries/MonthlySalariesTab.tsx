@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState, useTransition } from "react";
+import { useEffect, useMemo, useRef, useState, useTransition } from "react";
 import {
   addSalaryLine,
   approveSalaryIfsc,
@@ -68,6 +68,7 @@ export function MonthlySalariesTab({ canApprove, branches, today, debitAccount: 
   const [newWorkingDays, setNewWorkingDays] = useState(String(DEFAULT_WORKING_DAYS));
   const [search, setSearch] = useState("");
   const [onlyProblems, setOnlyProblems] = useState(false);
+  const [onlyDuplicates, setOnlyDuplicates] = useState(false);
   const [ask, setAsk] = useState<AskRequest | null>(null);
   const [changes, setChanges] = useState<Change[] | null>(null);
   const [employees, setEmployees] = useState<Employee[]>([]);
@@ -76,6 +77,8 @@ export function MonthlySalariesTab({ canApprove, branches, today, debitAccount: 
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
+  // A message to show once the month the page switches to has opened (after loading sheets).
+  const nextMessage = useRef<string | null>(null);
 
   const locked = !month || month.status === "APPROVED";
   const dirtyIds = useMemo(
@@ -111,7 +114,8 @@ export function MonthlySalariesTab({ canApprove, branches, today, debitAccount: 
   useEffect(() => {
     setLoaded(false);
     setError(null);
-    setMessage(null);
+    setMessage(nextMessage.current);
+    nextMessage.current = null;
     startTransition(async () => {
       const res = await getSalaryMonth(key);
       if (res.success) applyMonth(res.data);
@@ -124,15 +128,19 @@ export function MonthlySalariesTab({ canApprove, branches, today, debitAccount: 
   const visible = useMemo(() => {
     const text = search.trim().toLowerCase();
     return (month?.entries ?? []).filter(
-      (e) => (!onlyProblems || e.errors.length || e.warnings.length) && (!text || `${e.name} ${e.accountNo} ${e.ifsc} ${e.onBehalfOf}`.toLowerCase().includes(text))
+      (e) =>
+        (!onlyProblems || e.errors.length || e.warnings.length) &&
+        (!onlyDuplicates || e.duplicate) &&
+        (!text || `${e.name} ${e.accountNo} ${e.ifsc} ${e.onBehalfOf} ${e.note}`.toLowerCase().includes(text))
     );
-  }, [month, search, onlyProblems]);
+  }, [month, search, onlyProblems, onlyDuplicates]);
 
   // Sorted on saved values, so a line does not jump away while someone is typing in it.
   const { sorted, sortKey, sortDir, onSort } = useSort(
     visible,
     (row, sort) => {
       if (sort === "problems") return row.errors.length * 100 + row.warnings.length;
+      if (sort === "note") return `${row.duplicate ? "0" : "1"}${row.note}`;
       const value = (row as Record<string, unknown>)[sort];
       return typeof value === "number" ? value : String(value ?? "");
     },
@@ -158,6 +166,7 @@ export function MonthlySalariesTab({ canApprove, branches, today, debitAccount: 
       otherTotal: sum(other, netOf),
       errors: entries.filter((e) => e.errors.length).length,
       warnings: entries.filter((e) => e.warnings.length).length,
+      duplicates: entries.filter((e) => e.duplicate).length,
     };
   }, [month, drafts]);
 
@@ -177,10 +186,11 @@ export function MonthlySalariesTab({ canApprove, branches, today, debitAccount: 
     return true;
   }
 
+  /** The Excel in the owner's layout; before a month starts it holds the staff list to fill. */
   function downloadSheet() {
-    if (!month) return;
+    if (month && dirtyIds.length) setMessage("The Excel has the saved lines. Save your changes first to include them.");
     startTransition(async () => {
-      const res = await downloadSalarySheet(month.id);
+      const res = await downloadSalarySheet(key, Number(newWorkingDays));
       if (res.success) downloadBase64(res.data.fileName, res.data.base64);
       else if (res.success === false) setError(res.error);
     });
@@ -318,18 +328,23 @@ export function MonthlySalariesTab({ canApprove, branches, today, debitAccount: 
           Year
           <input type="number" value={key.year} onChange={(e) => setKey({ ...key, year: Number(e.target.value) || key.year })} style={{ ...inputStyle, width: 90 }} />
         </label>
-        <SheetLoader current={key} hasLines={!!month?.entries.length} onLoaded={(loadedKey, loadedMonth) => {
-          if (loadedKey.year === key.year && loadedKey.month === key.month && loadedKey.staffGroup === key.staffGroup) applyMonth(loadedMonth);
-          else setKey(loadedKey);
-          setMessage("Sheet loaded. Lines paid above or below the days calculation have a note to confirm.");
+        <SheetLoader current={key} onLoaded={(loadedKey, loadedMonth, summary) => {
+          const text = `${summary} Lines paid above or below the days calculation have a reason to confirm.`;
+          if (loadedKey.year === key.year && loadedKey.month === key.month && loadedKey.staffGroup === key.staffGroup) {
+            applyMonth(loadedMonth);
+            setMessage(text);
+          } else {
+            nextMessage.current = text;
+            setKey(loadedKey);
+          }
         }} />
         {month && (
           <>
             <button type="button" onClick={() => run(() => checkSalaryMonthIfsc(key), "IFSC codes checked online.")} disabled={isPending} style={buttonStyle} data-tour="salary-ifsc">
               Check IFSC codes
             </button>
-            <button type="button" onClick={downloadSheet} style={buttonStyle}>
-              Download sheet
+            <button type="button" onClick={downloadSheet} disabled={isPending} style={buttonStyle} data-tour="salary-download">
+              Download Excel
             </button>
             <button type="button" onClick={showChanges} style={buttonStyle}>
               {changes ? "Hide changes" : "Changes"}
@@ -346,7 +361,7 @@ export function MonthlySalariesTab({ canApprove, branches, today, debitAccount: 
           <h3 style={{ margin: 0, fontSize: 17, fontWeight: 700, color: "#111827" }}>
             {GROUP_LABELS[key.staffGroup]} salaries for {MONTH_NAMES[key.month - 1]} {key.year} are not started yet
           </h3>
-          <p style={{ margin: 0, fontSize: 14, color: "#374151" }}>Start from the staff details below, or use Load salary sheet above if this month's sheet was made in Excel.</p>
+          <p style={{ margin: 0, fontSize: 14, color: "#374151" }}>Start from the staff details, or download the Excel to fill (the staff list with Days Present blank) and load it back with Load salary sheets.</p>
           <div style={{ display: "flex", gap: 10, alignItems: "end", flexWrap: "wrap" }}>
             <label style={labelStyle}>
               Working days
@@ -354,6 +369,9 @@ export function MonthlySalariesTab({ canApprove, branches, today, debitAccount: 
             </label>
             <button type="button" onClick={() => run(() => startSalaryMonth(key, Number(newWorkingDays)), "Month started. Everyone is at full days: type days present for anyone who was away.")} style={primaryButtonStyle}>
               Start this month
+            </button>
+            <button type="button" onClick={downloadSheet} disabled={isPending} style={buttonStyle}>
+              Download Excel to fill
             </button>
           </div>
         </div>
@@ -368,6 +386,7 @@ export function MonthlySalariesTab({ canApprove, branches, today, debitAccount: 
             <StatCard label="Axis file" value={rupees(totals.axisTotal)} detail={`${totals.axisCount} payments`} />
             <StatCard label="Other banks file" value={rupees(totals.otherTotal)} detail={`${totals.otherCount} payments`} />
             <StatCard label="To fix" value={String(totals.errors)} detail={`${totals.warnings} to look at`} tone={totals.errors ? "bad" : "good"} />
+            <StatCard label="Duplicates" value={String(totals.duplicates)} detail={totals.duplicates ? "Lines in orange: check the reason" : "Every account and name once"} tone={totals.duplicates ? "bad" : "good"} />
           </div>
 
           {changes && (
@@ -410,10 +429,14 @@ export function MonthlySalariesTab({ canApprove, branches, today, debitAccount: 
           {month.unlockReason && month.status !== "APPROVED" && <Banner kind="warn">Reopened by the Owner: {month.unlockReason}</Banner>}
 
           <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
-            <input placeholder="Search name, account, IFSC" value={search} onChange={(e) => setSearch(e.target.value)} style={{ ...inputStyle, flex: "1 1 220px" }} />
+            <input placeholder="Search name, account, IFSC, reason" value={search} onChange={(e) => setSearch(e.target.value)} style={{ ...inputStyle, flex: "1 1 220px" }} />
             <label style={{ fontSize: 14, color: "#1f2937", display: "flex", gap: 6, alignItems: "center" }}>
               <input type="checkbox" checked={onlyProblems} onChange={(e) => setOnlyProblems(e.target.checked)} />
               Only lines with problems
+            </label>
+            <label style={{ fontSize: 14, color: "#1f2937", display: "flex", gap: 6, alignItems: "center" }}>
+              <input type="checkbox" checked={onlyDuplicates} onChange={(e) => setOnlyDuplicates(e.target.checked)} />
+              Only duplicates
             </label>
             {!locked && (
               <>
@@ -462,7 +485,7 @@ export function MonthlySalariesTab({ canApprove, branches, today, debitAccount: 
                   <SortHeader {...header} label="Advance recovery" sortKey="advanceRecovery" />
                   <SortHeader {...header} label="Net pay" sortKey="netPay" />
                   <SortHeader {...header} label="On behalf of" sortKey="onBehalfOf" />
-                  <SortHeader {...header} label="Note" sortKey="note" />
+                  <SortHeader {...header} label="Reason" sortKey="note" />
                   <SortHeader {...header} label="Check" sortKey="problems" />
                   {!locked && <th style={thStyle} />}
                 </tr>
@@ -476,7 +499,7 @@ export function MonthlySalariesTab({ canApprove, branches, today, debitAccount: 
                   );
                   const number = (field: keyof Draft, width: number) => input(field, width, { type: "number", min: 0, step: "any" });
                   return (
-                    <tr key={entry.id} style={{ borderBottom: "1px solid #f1f5f9" }}>
+                    <tr key={entry.id} style={{ borderBottom: "1px solid #f1f5f9", background: entry.duplicate ? "#fce4d6" : undefined }}>
                       <td style={tdStyle}>{i + 1}</td>
                       <td style={tdStyle}>{input("name", 170)}</td>
                       <td style={tdStyle}>{input("branchLabel", 90, { list: "salary-month-branches" })}</td>
@@ -493,7 +516,10 @@ export function MonthlySalariesTab({ canApprove, branches, today, debitAccount: 
                       <td style={tdStyle}>{number("advanceRecovery", 80)}</td>
                       <td style={{ ...tdStyle, fontWeight: 700, whiteSpace: "nowrap" }}>{rupees(computeNetPay(numbers))}</td>
                       <td style={tdStyle}>{input("onBehalfOf", 130, { placeholder: "Staff with no account" })}</td>
-                      <td style={tdStyle}>{input("note", 180)}</td>
+                      <td style={{ ...tdStyle, minWidth: 200 }}>
+                        {input("note", 200, { placeholder: "Reason (can be blank)" })}
+                        {entry.duplicate && <div style={{ color: "#9f1239", fontWeight: 700, fontSize: 12, marginTop: 3, maxWidth: 260 }}>{entry.duplicate}</div>}
+                      </td>
                       <td style={{ ...tdStyle, minWidth: 200 }}>
                         {entry.errors.map((text) => (
                           <div key={text} style={{ color: "#b91c1c", fontWeight: 600 }}>

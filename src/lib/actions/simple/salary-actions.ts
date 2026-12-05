@@ -20,6 +20,7 @@ import {
   computeEarned,
   computeNetPay,
   DEFAULT_WORKING_DAYS,
+  findDuplicates,
   GROUP_LABELS,
   IFSC_RE,
   isAxis,
@@ -27,6 +28,7 @@ import {
   nextReferences,
   normalizeIfsc,
   outputFileNames,
+  payVia,
   referencePrefix,
   reviewRows,
   tidyName,
@@ -34,9 +36,9 @@ import {
   type RowReview,
   type StaffGroup,
 } from "@/lib/salary/core";
-import { readEarlierBankFile, readSalarySheet, SalarySheetError, type SheetRow } from "@/lib/salary/sheet-reader";
+import { readEarlierBankFile, readSalaryWorkbook, SalarySheetError, type SheetRow } from "@/lib/salary/sheet-reader";
+import { buildSalaryWorkbook, type WorkbookLine } from "@/lib/salary/salary-workbook";
 import { writeAxisFile, writeOtherBanksFile, type BankRow } from "@/lib/salary/bank-files";
-import { rowsToXlsxBuffer } from "./export-xlsx";
 
 // Principals, vice principals and fee collectors enter salaries too; only owners approve.
 const ENTRY_ROLES = new Set(["OWNER", "DEVELOPER", "PLATFORM_ADMIN", "ACCOUNTANT", "PRINCIPAL", "VICE_PRINCIPAL", "FEE_COLLECTOR"]);
@@ -282,8 +284,19 @@ async function loadMonthView(schoolId: string, key: MonthKey, fetchOnline = fals
     include: { entries: { orderBy: { lineNo: "asc" } } },
   });
   if (!month) return null;
-  const review = await reviewEntries(schoolId, month.entries, fetchOnline);
-  const entries = (month.entries as any[]).map((e: any) => {
+  const otherGroup: StaffGroup = key.staffGroup === "STAFF" ? "SUB_STAFF" : "STAFF";
+  const [review, otherLines] = await Promise.all([
+    reviewEntries(schoolId, month.entries, fetchOnline),
+    prisma.salaryEntry.findMany({
+      where: { schoolId, month: { schoolId, year: key.year, month: key.month, staffGroup: otherGroup } },
+      select: { name: true, accountNo: true, netPay: true },
+    }),
+  ]);
+  const duplicates = findDuplicates(
+    (month.entries as any[]).map((e: any) => ({ name: e.name, accountNo: e.accountNo, where: `${e.name} (₹${toNumber(e.netPay).toLocaleString("en-IN")})` })),
+    (otherLines as any[]).map((e: any) => ({ name: e.name, accountNo: e.accountNo, where: `${GROUP_LABELS[otherGroup]} sheet: ${e.name} (₹${toNumber(e.netPay).toLocaleString("en-IN")})` }))
+  );
+  const entries = (month.entries as any[]).map((e: any, index: number) => {
     const check = review.get(e.id);
     const salary = toNumber(e.salary);
     const workingDays = toNumber(e.workingDays);
@@ -307,6 +320,7 @@ async function loadMonthView(schoolId: string, key: MonthKey, fetchOnline = fals
       netPay: toNumber(e.netPay),
       onBehalfOf: (e.onBehalfOf as string | null) ?? "",
       note: (e.note as string | null) ?? "",
+      duplicate: duplicates[index],
       errors: check?.errors ?? [],
       warnings: check?.warnings ?? [],
       suggestion: check?.suggestion ?? "",
@@ -434,7 +448,7 @@ const FIELD_LABELS: Record<string, string> = {
   arrears: "Arrears",
   advanceRecovery: "Advance recovery",
   onBehalfOf: "On behalf of",
-  note: "Note",
+  note: "Reason",
 };
 /** Money changes need a reason. Days are the accountant's normal monthly work and are only logged. */
 const NOTE_REQUIRED_FIELDS = new Set(["salary", "arrears", "advanceRecovery"]);
@@ -478,7 +492,7 @@ export async function saveSalaryEntries(monthId: string, edits: EntryEdit[]) {
       });
       if (!changedFields.length) continue;
       if (changedFields.some((f) => NOTE_REQUIRED_FIELDS.has(f)) && !next.note) {
-        return { success: false as const, error: `${next.name}: please write a short note saying why the salary, arrears or advance recovery changed.` };
+        return { success: false as const, error: `${next.name}: please write a short reason saying why the salary, arrears or advance recovery changed.` };
       }
 
       const ifscChanged = changedFields.includes("ifsc");
@@ -875,8 +889,10 @@ export async function previewSalarySheet(form: FormData) {
     const file = form.get("file");
     if (!(file instanceof File)) return { success: false as const, error: "Choose the salary sheet." };
     const amountCol = form.get("amountCol");
-    const result = readSalarySheet(Buffer.from(await file.arrayBuffer()), file.name, amountCol ? Number(amountCol) : undefined);
-    return { success: true as const, data: result };
+    const sheetName = form.get("sheetName");
+    const chosen = amountCol && typeof sheetName === "string" ? { sheetName, amountCol: Number(amountCol) } : undefined;
+    const parts = readSalaryWorkbook(Buffer.from(await file.arrayBuffer()), file.name, chosen);
+    return { success: true as const, data: { fileName: file.name, parts } };
   } catch (error) {
     if (error instanceof SalarySheetError) return { success: false as const, error: error.message };
     return fail(error, "This file could not be read.");
@@ -896,8 +912,16 @@ export async function applySalarySheet(key: MonthKey, rows: SheetRow[], defaultW
     if (existing?.status === "APPROVED") return { success: false as const, error: "This month is approved and locked. The Owner must unlock it first." };
     const workingDays = Number(defaultWorkingDays) > 0 ? Number(defaultWorkingDays) : DEFAULT_WORKING_DAYS;
 
-    const lookups = await lookupIfscCodes(rows.map((r) => normalizeIfsc(r.sheetIfsc)));
     const employees = await prisma.salaryEmployee.findMany({ where: { schoolId: identity.schoolId, staffGroup: key.staffGroup } });
+    // Axis bank upload files carry no IFSC: the saved one for that account is used, in either group.
+    const savedIfsc = new Map<string, string>();
+    const blankIfscAccounts = rows.filter((r) => !normalizeIfsc(r.sheetIfsc)).map((r) => accountText(r.accountNo)).filter(Boolean);
+    if (blankIfscAccounts.length) {
+      const saved = await prisma.salaryEmployee.findMany({ where: { schoolId: identity.schoolId, accountNo: { in: blankIfscAccounts }, ifsc: { not: null } }, select: { accountNo: true, ifsc: true } });
+      for (const e of saved as any[]) if (e.accountNo && e.ifsc) savedIfsc.set(e.accountNo, e.ifsc);
+    }
+    const ifscOf = (row: SheetRow) => normalizeIfsc(row.sheetIfsc) || savedIfsc.get(accountText(row.accountNo)) || "";
+    const lookups = await lookupIfscCodes(rows.map(ifscOf));
     const byAccountName = new Map<string, any>(employees.map((e: any) => [`${e.accountNo ?? ""}|${e.name}`, e]));
     const byAccount = new Map<string, any>();
     for (const e of employees) if (e.accountNo) byAccount.set(e.accountNo, e);
@@ -907,7 +931,7 @@ export async function applySalarySheet(key: MonthKey, rows: SheetRow[], defaultW
     for (let i = 0; i < rows.length; i++) {
       const row = rows[i];
       const accountNo = accountText(row.accountNo);
-      const ifsc = normalizeIfsc(row.sheetIfsc);
+      const ifsc = ifscOf(row);
       const lookup = lookups.get(ifsc);
       const bankName = lookup?.found ? bankLabel(lookup) : null;
       const key2 = `${accountNo}|${row.name}`;
@@ -935,7 +959,8 @@ export async function applySalarySheet(key: MonthKey, rows: SheetRow[], defaultW
         byAccountName.set(key2, employee);
       }
 
-      const note = gap !== 0 ? `From sheet: paid ${gap > 0 ? "above" : "below"} the days calculation by ₹${Math.abs(gap).toLocaleString("en-IN")}. Please confirm.` : null;
+      const gapNote = gap !== 0 ? `From sheet: paid ${gap > 0 ? "above" : "below"} the days calculation by ₹${Math.abs(gap).toLocaleString("en-IN")}. Please confirm.` : "";
+      const note = [clean(row.reason), gapNote].filter(Boolean).join("; ") || null;
       lines.push({
         schoolId: identity.schoolId,
         employeeId: employee.id,
@@ -980,31 +1005,65 @@ export async function applySalarySheet(key: MonthKey, rows: SheetRow[], defaultW
 
 /* ---------- Salary sheet download ---------- */
 
-export async function downloadSalarySheet(monthId: string) {
+/** Reason shown in the Excel: the line's own reason, what was really paid, and any duplicate. */
+function workbookReason(e: { note: string; netPay: number; earned: number; arrears: number; advanceRecovery: number; onBehalfOf: string; duplicate: string }): string {
+  const parts = [e.note];
+  if (e.netPay !== e.earned) {
+    const why = [e.arrears ? `arrears ₹${e.arrears.toLocaleString("en-IN")}` : "", e.advanceRecovery ? `advance recovery ₹${e.advanceRecovery.toLocaleString("en-IN")}` : ""].filter(Boolean);
+    parts.push(`Paid ₹${e.netPay.toLocaleString("en-IN")}, not ₹${e.earned.toLocaleString("en-IN")}${why.length ? `: ${why.join(", ")}` : ""}`);
+  }
+  if (e.onBehalfOf) parts.push(`Paid on behalf of ${e.onBehalfOf}`);
+  if (e.duplicate) parts.push(e.duplicate);
+  return parts.filter((p) => p && !/^From sheet:/.test(p)).join("; ");
+}
+
+/**
+ * The month as an Excel in the owner's layout, with Net Salary worked out and locked.
+ * A month not started yet gives the saved staff list with Days Present left blank to fill.
+ */
+export async function downloadSalarySheet(key: MonthKey, workingDays?: number) {
   try {
     const identity = await requireEntry();
-    const month = await prisma.salaryMonth.findFirst({ where: { id: monthId, schoolId: identity.schoolId }, include: { entries: { orderBy: { lineNo: "asc" } } } });
-    if (!month) return { success: false as const, error: "This month was not found." };
-    const rows = month.entries.map((e: any, i: number) => ({
-      "S.No": i + 1,
-      Branch: e.branchLabel ?? "",
-      Name: e.name,
-      "On behalf of": e.onBehalfOf ?? "",
-      "Account Number": e.accountNo ?? "",
-      "IFSC Code": e.ifsc ?? "",
-      "Bank and Branch": e.bankName ?? "",
-      Salary: toNumber(e.salary),
-      "Working Days": toNumber(e.workingDays),
-      "Days Present": toNumber(e.daysPresent),
-      "Salary for Days": computeEarned(toNumber(e.salary), toNumber(e.workingDays), toNumber(e.daysPresent)),
-      Arrears: toNumber(e.arrears),
-      "Advance Recovery": toNumber(e.advanceRecovery),
-      "Net Salary": toNumber(e.netPay),
-      Note: e.note ?? "",
-    }));
-    const group = asGroup(month.staffGroup);
-    const fileName = `${GROUP_LABELS[group]} salaries ${MONTH_NAMES[month.month - 1]} ${month.year}.xlsx`;
-    return { success: true as const, data: { fileName, base64: rowsToXlsxBuffer(rows, `${MONTH_NAMES[month.month - 1]} ${month.year}`).toString("base64") } };
+    const group = asGroup(key.staffGroup);
+    const monthName = MONTH_NAMES[key.month - 1];
+    const view = await loadMonthView(identity.schoolId, { year: key.year, month: key.month, staffGroup: group });
+    let lines: WorkbookLine[];
+    if (view) {
+      lines = view.entries.map((e) => ({
+        branch: e.branchLabel,
+        name: e.name,
+        accountNo: e.accountNo,
+        ifsc: e.ifsc,
+        bankName: e.bankName,
+        payVia: payVia(e.ifsc),
+        salary: e.salary,
+        workingDays: e.workingDays,
+        daysPresent: e.daysPresent,
+        reason: workbookReason(e),
+        duplicate: !!e.duplicate,
+      }));
+    } else {
+      const days = Number(workingDays) > 0 ? Number(workingDays) : DEFAULT_WORKING_DAYS;
+      const staff = await prisma.salaryEmployee.findMany({ where: { schoolId: identity.schoolId, staffGroup: group, status: { equals: "ACTIVE", mode: "insensitive" } }, orderBy: { name: "asc" } });
+      const duplicates = findDuplicates((staff as any[]).map((e: any) => ({ name: e.name, accountNo: e.accountNo, where: e.name })));
+      lines = (staff as any[]).map((e: any, i: number) => ({
+        branch: e.branchLabel ?? "",
+        name: e.name,
+        accountNo: e.accountNo ?? "",
+        ifsc: e.ifsc ?? "",
+        bankName: e.bankName ?? "",
+        payVia: payVia(e.ifsc),
+        salary: toNumber(e.monthlySalary),
+        workingDays: days,
+        daysPresent: null,
+        reason: duplicates[i],
+        duplicate: !!duplicates[i],
+      }));
+    }
+    const title = `Virtue ${GROUP_LABELS[group].toLowerCase()} salaries, ${monthName} ${key.year}`;
+    const buffer = await buildSalaryWorkbook({ sheetName: `${GROUP_LABELS[group]} ${monthName.slice(0, 3)} ${key.year}`, title, lines });
+    const fileName = `Virtue ${GROUP_LABELS[group]} salaries ${monthName} ${key.year}.xlsx`;
+    return { success: true as const, data: { fileName, base64: buffer.toString("base64"), duplicates: lines.filter((l) => l.duplicate).length } };
   } catch (error) {
     return fail(error, "Could not download the sheet.");
   }

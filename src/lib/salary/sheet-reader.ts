@@ -1,5 +1,5 @@
 import * as XLSX from "xlsx";
-import { ACCOUNT_RE, accountText, clean, IFSC_RE, MONTHS, normalizeIfsc, tidyName } from "./core";
+import { ACCOUNT_RE, accountText, clean, IFSC_RE, MONTHS, normalizeIfsc, sheetReason, tidyName } from "./core";
 
 /**
  * Reads a staff or sub staff salary sheet. Handles the hand-made sheets, which often have
@@ -19,10 +19,13 @@ export type SheetRow = {
   workingDays: number | null;
   daysPresent: number | null;
   netPay: number;
+  /** Typed in the sheet's Reason / Note / Remarks column; text the page wrote itself is dropped. */
+  reason: string;
   problems: string[];
 };
 
 export type SheetResult = {
+  sheetName: string;
   rows: SheetRow[];
   skipped: string[];
   sheetTotal: number | null;
@@ -108,15 +111,46 @@ function columnName(c: number): string {
   return XLSX.utils.encode_col(c);
 }
 
-export function readSalarySheet(file: Buffer, fileName: string, chosenAmountCol?: number): SheetResult {
+/**
+ * Every salary list in a file: each sheet with name, account and IFSC columns is one part
+ * (a workbook can hold Staff and Sub staff sheets). Sheets without them, like a "How to fill"
+ * page, are passed over.
+ */
+export function readSalaryWorkbook(file: Buffer, fileName: string, chosen?: { sheetName: string; amountCol: number }): SheetResult[] {
   let wb: XLSX.WorkBook;
   try {
     wb = XLSX.read(file, { type: "buffer", cellDates: false });
   } catch {
     throw new SalarySheetError("This file could not be read as an Excel .xlsx file.");
   }
-  const ws = wb.Sheets[wb.SheetNames[0]];
+  const parts: SheetResult[] = [];
+  let firstError: SalarySheetError | null = null;
+  for (const sheetName of wb.SheetNames) {
+    try {
+      const part = readOneSheet(wb.Sheets[sheetName], sheetName, fileName, chosen?.sheetName === sheetName ? chosen.amountCol : undefined);
+      if (part.rows.length || part.skipped.length) parts.push(part);
+    } catch (error) {
+      if (!(error instanceof SalarySheetError)) throw error;
+      // A half-filled list must be seen, not quietly passed over.
+      if (error.message.includes("bank upload file") || error.message.includes("Net Salary is empty")) throw error;
+      firstError ??= error;
+    }
+  }
+  if (!parts.length) throw firstError ?? new SalarySheetError("No salary lines were found in this file.");
+  return parts;
+}
+
+/** The first salary list in a file. */
+export function readSalarySheet(file: Buffer, fileName: string, chosenAmountCol?: number): SheetResult {
+  const parts = readSalaryWorkbook(file, fileName);
+  if (chosenAmountCol === undefined) return parts[0];
+  return readSalaryWorkbook(file, fileName, { sheetName: parts[0].sheetName, amountCol: chosenAmountCol })[0];
+}
+
+function readOneSheet(ws: XLSX.WorkSheet, sheetName: string, fileName: string, chosenAmountCol?: number): SheetResult {
   const grid = XLSX.utils.sheet_to_json<unknown[]>(ws, { header: 1, raw: true, defval: null, blankrows: true });
+  const bank = readBankUploadSheet(grid, sheetName, fileName);
+  if (bank) return bank;
 
   const header = findHeaderRow(grid);
   const byContent = header ? null : findColumnsByContent(grid);
@@ -132,7 +166,7 @@ export function readSalarySheet(file: Buffer, fileName: string, chosenAmountCol?
   let bestRank = AMOUNT_PRIORITY.length;
   let byHeader: number | null = null;
   let lastNumeric: number | null = null;
-  const taken = new Set([cols.name, cols.account, cols.ifsc]);
+  const taken = new Set([cols.name, cols.account, cols.ifsc, ...headers.flatMap((h, c) => (/reason|remark|note|pay via/.test(h) ? [c] : []))]);
   for (let c = cols.name + 1; c < width; c++) {
     if (taken.has(c)) continue;
     const head = headers[c] ?? "";
@@ -152,6 +186,11 @@ export function readSalarySheet(file: Buffer, fileName: string, chosenAmountCol?
       byHeader = c;
     }
   }
+  // A Net Salary column with nothing in it means the sheet is not filled yet: never fall back to Salary.
+  const netCol = headers.findIndex((h, c) => c > cols.ifsc && /\bnet\b/.test(h));
+  if (netCol >= 0 && chosenAmountCol === undefined && !amountColumns.some((option) => option.col === netCol)) {
+    throw new SalarySheetError(`Net Salary is empty in "${sheetName}": fill Days Present for everyone, save the file in Excel, then load it again.`);
+  }
   if (lastNumeric === null) throw new SalarySheetError("Could not find a salary amount column in this sheet.");
   const amountCol = chosenAmountCol ?? byHeader ?? lastNumeric;
 
@@ -159,6 +198,7 @@ export function readSalarySheet(file: Buffer, fileName: string, chosenAmountCol?
   const salaryCol = headers.findIndex((h) => /salary|gross/.test(h) && !/net/.test(h));
   const workingCol = headers.findIndex((h) => /working/.test(h));
   const presentCol = headers.findIndex((h) => /present|attended/.test(h));
+  const reasonCol = headers.findIndex((h) => /reason|remark|note/.test(h));
   const hasDaysBlock = amountCol - cols.ifsc >= 4;
   const salaryAt = salaryCol >= 0 ? salaryCol : hasDaysBlock ? amountCol - 3 : -1;
   const workingAt = workingCol >= 0 ? workingCol : hasDaysBlock ? amountCol - 2 : -1;
@@ -182,7 +222,7 @@ export function readSalarySheet(file: Buffer, fileName: string, chosenAmountCol?
     }
     if (!hasBank && amount === null) continue; // a section heading, not a person
     if (rawAmount !== null && rawAmount !== "" && amount === null) {
-      rows.push({ sourceRow: r + 1, name: tidyName(rawName), branchLabel: null, accountNo, sheetIfsc, salary: null, workingDays: null, daysPresent: null, netPay: 0, problems: [`Amount is not a number: ${clean(rawAmount)}`] });
+      rows.push({ sourceRow: r + 1, name: tidyName(rawName), branchLabel: null, accountNo, sheetIfsc, salary: null, workingDays: null, daysPresent: null, netPay: 0, reason: "", problems: [`Amount is not a number: ${clean(rawAmount)}`] });
       continue;
     }
     if (amount === null || amount === 0) {
@@ -204,6 +244,7 @@ export function readSalarySheet(file: Buffer, fileName: string, chosenAmountCol?
       workingDays: workingAt >= 0 ? toNumber(row[workingAt]) : null,
       daysPresent: presentAt >= 0 ? toNumber(row[presentAt]) : null,
       netPay: Math.round(amount),
+      reason: reasonCol >= 0 ? sheetReason(row[reasonCol]) : "",
       problems,
     });
   }
@@ -215,7 +256,11 @@ export function readSalarySheet(file: Buffer, fileName: string, chosenAmountCol?
     }
   }
 
-  const texts = [fileName, ...grid.slice(0, 6).flatMap((row) => (row ?? []).filter((v): v is string => typeof v === "string"))];
+  return { sheetName, rows, skipped, sheetTotal, amountColumns, amountCol, notes, ...periodAndGroup(grid, sheetName, fileName) };
+}
+
+function periodAndGroup(grid: Grid, sheetName: string, fileName: string): { month: number | null; year: number | null; group: "STAFF" | "SUB_STAFF" } {
+  const texts = [fileName, sheetName, ...grid.slice(0, 6).flatMap((row) => (row ?? []).filter((v): v is string => typeof v === "string"))];
   let month: number | null = null;
   let year: number | null = null;
   for (const text of texts) {
@@ -229,9 +274,50 @@ export function readSalarySheet(file: Buffer, fileName: string, chosenAmountCol?
       if (y) year = Number(y[0]);
     }
   }
-  const group = texts.slice(0, 7).some((text) => /sub\s*-?\s*staff|substaff/i.test(text)) ? "SUB_STAFF" : "STAFF";
+  // The sheet's own name decides first, so a workbook with a Staff and a Sub staff sheet splits right.
+  const named = /sub\s*-?\s*staff|substaff/i.test(sheetName) ? "SUB_STAFF" : /staff/i.test(sheetName) ? "STAFF" : null;
+  const group = named ?? (texts.slice(0, 8).some((text) => /sub\s*-?\s*staff|substaff/i.test(text)) ? "SUB_STAFF" : "STAFF");
 
-  return { rows, skipped, sheetTotal, month, year, group, amountColumns, amountCol, notes };
+  return { month, year, group };
+}
+
+/**
+ * An Axis or other-bank upload file read as salary lines: what was sent to the bank, one line
+ * per payment. Axis files carry no IFSC; loading takes it from Staff details by account.
+ */
+function readBankUploadSheet(grid: Grid, sheetName: string, fileName: string): SheetResult | null {
+  const headerAt = grid.findIndex((row, r) => r < 20 && (row ?? []).some((v) => clean(v).toLowerCase().includes("customer reference")) && (row ?? []).some((v) => clean(v).toLowerCase().includes("beneficiary account")));
+  if (headerAt < 0) return null;
+  const heads = (grid[headerAt] ?? []).map((v) => clean(v).toLowerCase());
+  const col = (pattern: RegExp) => heads.findIndex((h) => pattern.test(h));
+  const nameCol = col(/beneficiary name/);
+  const accountCol = col(/beneficiary account/);
+  const ifscCol = col(/ifsc/);
+  const amountCol = col(/transaction amount|amount/);
+  if (nameCol < 0 || amountCol < 0) return null;
+  const rows: SheetRow[] = [];
+  const skipped: string[] = [];
+  for (let r = headerAt + 1; r < grid.length; r++) {
+    const row = grid[r] ?? [];
+    const name = tidyName(row[nameCol]);
+    const accountNo = accountText(row[accountCol]);
+    if (!name && !accountNo) continue;
+    const amount = toNumber(row[amountCol]);
+    if (amount === null || amount === 0) {
+      skipped.push(name);
+      continue;
+    }
+    const problems: string[] = [];
+    if (amount < 0) problems.push("Amount is negative");
+    if (typeof row[accountCol] === "number" && accountNo.length > 15) problems.push("Excel may have changed the last digits of this long number: retype it as text");
+    rows.push({ sourceRow: r + 1, name, branchLabel: null, accountNo, sheetIfsc: ifscCol >= 0 ? clean(row[ifscCol]) : "", salary: null, workingDays: null, daysPresent: null, netPay: Math.round(amount), reason: "", problems });
+  }
+  const notes = [
+    ifscCol < 0
+      ? "This is an Axis bank upload file. Amounts are what was sent to the bank, and each IFSC is taken from Staff details by account number."
+      : "This is a bank upload file. Amounts are what was sent to the bank; salary and days are not in it.",
+  ];
+  return { sheetName, rows, skipped, sheetTotal: null, amountColumns: [{ col: amountCol, label: "Transaction Amount" }], amountCol, notes, ...periodAndGroup(grid, sheetName, fileName) };
 }
 
 /** References and account/IFSC pairs from a bank file made before this module existed. */

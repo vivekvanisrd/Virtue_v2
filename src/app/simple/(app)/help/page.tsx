@@ -259,9 +259,25 @@ export default function HelpPage() {
           </P>
           <P>
             <strong>Starting a month.</strong> Choose the group and salary month. Either press <strong>Start this month</strong>, which lists
-            everyone in Staff details at full days, or use <strong>Load salary sheet</strong> to read an Excel sheet. You see what was read
-            and its total before anything is saved. Anyone paid above or below the days calculation gets arrears or advance recovery
-            filled in with a note to confirm, so the net always equals the sheet.
+            everyone in Staff details at full days, or use <strong>Load salary sheets</strong> to read Excel sheets. You can choose several
+            files at once, for example the Axis file and the other banks file, and add more with <strong>+ Add more files</strong>. A workbook
+            with a Staff sheet and a Sub staff sheet is split by itself, and each file's group can be changed. Axis and other bank upload files
+            can be loaded too, to check what was paid; an Axis file has no IFSC, so each one is taken from Staff details. You see every line read, each
+            file's total, and the duplicates, before anything is saved. Anyone paid above or below the days calculation gets arrears or
+            advance recovery filled in with a reason to confirm, so the net always equals the sheet.
+          </P>
+          <P>
+            <strong>Duplicates.</strong> A line is a duplicate when its account is paid on another line (in either group's sheet that month),
+            or when the same name appears with a different account. Duplicate lines are shown in orange, with the reason in red, both
+            before loading and on the month. The <strong>Duplicates</strong> box counts them and <strong>Only duplicates</strong> lists just
+            those. A second salary can be right, so a duplicate does not stop anything: check each one.
+          </P>
+          <P>
+            <strong>Download Excel.</strong> Gives the month in the school's own layout: S.No, Branch, Name, Account Number, IFSC Code, Bank and
+            Branch, Pay Via, Salary, Working Days, Days Present, Net Salary and Reason. Net Salary is worked out (salary ÷ working days ×
+            days present, nearest rupee) and locked in grey so it can't be typed over; there are empty rows for new staff. Before a month
+            is started, <strong>Download Excel to fill</strong> gives the staff list with Days Present blank. Fill it and load it back:
+            Net Salary is what gets paid, and the Reason column is kept.
           </P>
           <P>The net pay on each line is worked out for you, to the nearest rupee:</P>
           <Ul>
@@ -271,8 +287,8 @@ export default function HelpPage() {
             <li><strong>+ Line</strong> adds a second salary for the same person. It goes to the bank as a separate payment.</li>
           </Ul>
           <P>
-            Changing a salary, arrears or advance recovery needs a short note. The <strong>Changes</strong> button shows every change with the
-            old value, new value, note, and who made it. A salary changed here applies to that month only. To change it for the coming
+            <strong>Reason</strong> can stay blank, but changing a salary, arrears or advance recovery needs a short reason. The
+            <strong> Changes</strong> button shows every change with the old value, new value, reason, and who made it. A salary changed here applies to that month only. To change it for the coming
             months, edit it in <strong>Staff details</strong>. Corrected names and bank details carry forward by themselves.
           </P>
           <P>

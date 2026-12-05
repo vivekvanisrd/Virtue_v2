@@ -194,3 +194,48 @@ export function outputFileNames(group: StaffGroup, month: number, year: number) 
   const period = `${MONTHS[month - 1]} ${year}`;
   return { axis: `axis ${who} ${period}.xlsx`, other: `non axis ${who} ${period}.xlsx` };
 }
+
+/* ---------- Duplicates ---------- */
+
+export type DuplicateRow = { name: string; accountNo: string | null; where: string };
+
+const nameKey = (name: string) => name.toLowerCase().replace(/[^a-z]/g, "");
+
+/**
+ * For each row, why it looks like a duplicate ("" when it does not): the same account on
+ * another line (two payments to one account), or the same name on a different account.
+ * `others` are lines elsewhere (the other group's sheet) that count but get no reason here.
+ * Text starting "Duplicate" is made by the page, so a re-loaded sheet drops it (see AUTO_REASON).
+ */
+export function findDuplicates(rows: DuplicateRow[], others: DuplicateRow[] = []): string[] {
+  const all = [...rows, ...others];
+  return rows.map((row) => {
+    const reasons: string[] = [];
+    const account = accountText(row.accountNo);
+    if (account) {
+      const same = all.filter((o) => o !== row && accountText(o.accountNo) === account);
+      if (same.length) reasons.push(`Duplicate: same account also on ${same.map((o) => o.where).join(", ")} (two payments to one account)`);
+    }
+    const key = nameKey(row.name);
+    if (key) {
+      const sameName = all.filter((o) => o !== row && nameKey(o.name) === key && accountText(o.accountNo) !== account);
+      if (sameName.length) reasons.push(`Duplicate name: also on ${sameName.map((o) => o.where).join(", ")} with a different account. Check if it is the same person`);
+    }
+    return reasons.join("; ");
+  });
+}
+
+/** Reason text the page writes itself; dropped when a downloaded sheet is loaded again. */
+export const AUTO_REASON = /^(Duplicate\b|From sheet:|Paid ₹)/;
+
+export function sheetReason(text: unknown): string {
+  return clean(text)
+    .split(/;\s*/)
+    .map((part) => part.trim())
+    .filter((part) => part && !AUTO_REASON.test(part))
+    .join("; ");
+}
+
+export function payVia(ifsc: string | null | undefined): string {
+  return isAxis(ifsc) ? "Axis" : "Other bank (IMPS)";
+}
