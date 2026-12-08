@@ -61,7 +61,7 @@ function numbersOf(draft: Draft) {
 export function MonthlySalariesTab({ canApprove, branches, today, debitAccount: savedDebit }: { canApprove: boolean; branches: string[]; today: string; debitAccount: string }) {
   // Salaries are paid for the month just finished, so that is where the page opens.
   const lastMonth = new Date(Number(today.slice(0, 4)), Number(today.slice(5, 7)) - 2, 1);
-  const [key, setKey] = useState<MonthKey>({ year: lastMonth.getFullYear(), month: lastMonth.getMonth() + 1, staffGroup: "STAFF" });
+  const [key, setKey] = useState<MonthKey>({ year: lastMonth.getFullYear(), month: lastMonth.getMonth() + 1, staffGroup: "STAFF", runNo: 1 });
   const [month, setMonth] = useState<Month | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
@@ -320,14 +320,14 @@ export function MonthlySalariesTab({ canApprove, branches, today, debitAccount: 
       <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "end" }} data-tour="salary-month">
         <label style={labelStyle}>
           Group
-          <select value={key.staffGroup} onChange={(e) => setKey({ ...key, staffGroup: e.target.value as StaffGroup })} style={inputStyle}>
+          <select value={key.staffGroup} onChange={(e) => setKey({ ...key, staffGroup: e.target.value as StaffGroup, runNo: 1 })} style={inputStyle}>
             <option value="STAFF">Staff</option>
             <option value="SUB_STAFF">Sub staff</option>
           </select>
         </label>
         <label style={labelStyle}>
           Salary month
-          <select value={key.month} onChange={(e) => setKey({ ...key, month: Number(e.target.value) })} style={inputStyle}>
+          <select value={key.month} onChange={(e) => setKey({ ...key, month: Number(e.target.value), runNo: 1 })} style={inputStyle}>
             {MONTH_NAMES.map((name, i) => (
               <option key={name} value={i + 1}>
                 {name}
@@ -337,8 +337,20 @@ export function MonthlySalariesTab({ canApprove, branches, today, debitAccount: 
         </label>
         <label style={labelStyle}>
           Year
-          <input type="number" value={key.year} onChange={(e) => setKey({ ...key, year: Number(e.target.value) || key.year })} style={{ ...inputStyle, width: 90 }} />
+          <input type="number" value={key.year} onChange={(e) => setKey({ ...key, year: Number(e.target.value) || key.year, runNo: 1 })} style={{ ...inputStyle, width: 90 }} />
         </label>
+        {month && month.runs.length > 1 && (
+          <label style={labelStyle} data-tour="salary-runs">
+            Payment run
+            <select value={key.runNo ?? 1} onChange={(e) => setKey({ ...key, runNo: Number(e.target.value) })} style={{ ...inputStyle, maxWidth: 380 }}>
+              {month.runs.map((r) => (
+                <option key={r.runNo} value={r.runNo}>
+                  Run {r.runNo}: {r.label}, {r.lines} lines, {rupees(r.total)}, {STATUS_TEXT[r.status].toLowerCase()}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
         <SheetLoader current={key} onLoaded={(loadedKey, loadedMonth, summary) => {
           const text = `${summary} Lines paid above or below the days calculation have a reason to confirm.`;
           if (loadedKey.year === key.year && loadedKey.month === key.month && loadedKey.staffGroup === key.staffGroup) {
@@ -391,7 +403,7 @@ export function MonthlySalariesTab({ canApprove, branches, today, debitAccount: 
       {month && (
         <>
           <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }} data-tour="salary-summary">
-            <StatCard label="To pay" value={rupees(totals.net)} detail={`${totals.lines} lines. ${STATUS_TEXT[month.status]}`} />
+            <StatCard label={month.runs.length > 1 ? `To pay in run ${month.runNo}` : "To pay"} value={rupees(totals.net)} detail={`${totals.lines} lines. ${STATUS_TEXT[month.status]}${month.runs.length > 1 ? `. ${month.runLabel || (month.runNo === 1 ? "Main salary" : `Run ${month.runNo}`)}` : ""}`} />
             <StatCard label="Arrears" value={rupees(totals.arrears)} />
             <StatCard label="Advance recovery" value={rupees(totals.advance)} />
             <StatCard label="Axis file" value={rupees(totals.axisTotal)} detail={`${totals.axisCount} payments`} />

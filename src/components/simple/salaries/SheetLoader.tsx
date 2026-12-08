@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState, useTransition } from "react";
-import { applySalarySheet, getSalaryMonth, previewSalarySheet, type MonthKey } from "@/lib/actions/simple/salary-actions";
+import { applySalarySheet, getSalaryMonthRuns, previewSalarySheet, type MonthKey } from "@/lib/actions/simple/salary-actions";
 import { DEFAULT_WORKING_DAYS, findDuplicates, GROUP_LABELS, MONTH_NAMES, normalizeIfsc, rupees, type StaffGroup } from "@/lib/salary/core";
 import { tdStyle, thStyle } from "../table-helpers";
 import { Banner, buttonStyle, cardStyle, inputStyle, labelStyle, primaryButtonStyle } from "./salary-ui";
@@ -11,7 +11,11 @@ type SheetPart = Extract<PreviewResult, { success: true }>["data"]["parts"][numb
 type ApplyResult = Awaited<ReturnType<typeof applySalarySheet>>;
 type LoadedMonth = Extract<ApplyResult, { success: true }>["data"];
 type Part = { id: string; file: File; sheet: SheetPart; group: StaffGroup };
-type Existing = { lines: number; approved: boolean };
+type RunsResult = Awaited<ReturnType<typeof getSalaryMonthRuns>>;
+type Saved = Extract<RunsResult, { success: true }>["data"];
+
+const STATUS = { DRAFT: "being entered", SUBMITTED: "waiting for the Owner", APPROVED: "approved" };
+const runName = (g: StaffGroup, runNo: number) => `${GROUP_LABELS[g]}${runNo > 1 ? ` run ${runNo}` : ""}`;
 
 const DUP_BG = "#fce4d6";
 const GROUPS: StaffGroup[] = ["STAFF", "SUB_STAFF"];
@@ -24,7 +28,10 @@ export function SheetLoader({ current, onLoaded }: { current: MonthKey; onLoaded
   const fileRef = useRef<HTMLInputElement>(null);
   const [parts, setParts] = useState<Part[]>([]);
   const [period, setPeriod] = useState({ year: current.year, month: current.month });
-  const [existing, setExisting] = useState<Partial<Record<StaffGroup, Existing>>>({});
+  const [saved, setSaved] = useState<Saved | null>(null);
+  // Per group: 0 loads the files as a new separate run; a run number replaces that run's lines.
+  const [modes, setModes] = useState<Partial<Record<StaffGroup, number>>>({});
+  const [runLabel, setRunLabel] = useState("");
   const [onlyDuplicates, setOnlyDuplicates] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
@@ -80,38 +87,51 @@ export function SheetLoader({ current, onLoaded }: { current: MonthKey; onLoaded
     setParts([]);
     setError(null);
     setOnlyDuplicates(false);
+    setModes({});
+    setRunLabel("");
     if (fileRef.current) fileRef.current.value = "";
   }
 
   const groups = useMemo(() => GROUPS.filter((g) => parts.some((p) => p.group === g)), [parts]);
 
-  // What is already in the months these files would replace.
+  // Everything already saved for this month, in both groups and every run.
   useEffect(() => {
-    if (!groups.length) return;
+    if (!parts.length) return;
     let stale = false;
-    Promise.all(groups.map((g) => getSalaryMonth({ ...period, staffGroup: g }).then((res) => [g, res] as const))).then((results) => {
-      if (stale) return;
-      const next: Partial<Record<StaffGroup, Existing>> = {};
-      for (const [g, res] of results) if (res.success && res.data) next[g] = { lines: res.data.entries.length, approved: res.data.status === "APPROVED" };
-      setExisting(next);
+    setSaved(null);
+    getSalaryMonthRuns(period.year, period.month).then((res) => {
+      if (!stale && res.success) setSaved(res.data);
     });
     return () => {
       stale = true;
     };
-  }, [groups, period]);
+  }, [parts.length, period]);
 
-  // Every line from every file, in file order, with duplicates found across all of them.
+  const runsOf = (g: StaffGroup) => saved?.runs[g] ?? [];
+  // A month with nothing saved starts as run 1; otherwise the default is a new separate run, so nothing mixes.
+  const modeOf = (g: StaffGroup) => modes[g] ?? (runsOf(g).length ? 0 : 1);
+  const nextRun = (g: StaffGroup) => Math.max(0, ...runsOf(g).map((r) => r.runNo)) + 1;
+
+  // Every line from every file, in file order, with duplicates found across them and against saved runs.
   const lines = useMemo(() => {
     const all = parts.flatMap((part) => part.sheet.rows.filter((row) => row.netPay > 0 || row.problems.length).map((row) => ({ part, row })));
-    const reasons = findDuplicates(all.map(({ row }, i) => ({ name: row.name, accountNo: row.accountNo, where: `S.No ${i + 1} (${row.name}, ₹${row.netPay.toLocaleString("en-IN")})` })));
+    const others = (saved?.lines ?? [])
+      .filter((l) => !(modeOf(l.group) === l.runNo))
+      .map((l) => ({ name: l.name, accountNo: l.accountNo, where: `saved ${runName(l.group, l.runNo)}: ${l.name} (₹${l.netPay.toLocaleString("en-IN")})` }));
+    const reasons = findDuplicates(
+      all.map(({ row }, i) => ({ name: row.name, accountNo: row.accountNo, where: `S.No ${i + 1} (${row.name}, ₹${row.netPay.toLocaleString("en-IN")})` })),
+      others
+    );
     return all.map((line, i) => ({ ...line, sno: i + 1, duplicate: reasons[i] }));
-  }, [parts]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [parts, saved, modes]);
 
   const duplicateLines = lines.filter((l) => l.duplicate);
   const sameAccountLines = duplicateLines.filter((l) => l.duplicate.includes("same account")).length;
   const sameNameLines = duplicateLines.filter((l) => l.duplicate.includes("Duplicate name")).length;
+  const alreadySaved = duplicateLines.filter((l) => l.duplicate.includes("saved ")).length;
   const shown = onlyDuplicates ? duplicateLines : lines;
-  const blockedGroups = groups.filter((g) => existing[g]?.approved);
+  const blockedGroups = groups.filter((g) => runsOf(g).find((r) => r.runNo === modeOf(g))?.status === "APPROVED");
   const total = lines.reduce((sum, l) => sum + l.row.netPay, 0);
 
   function load() {
@@ -124,15 +144,15 @@ export function SheetLoader({ current, onLoaded }: { current: MonthKey; onLoaded
       for (const g of groups) {
         const rows = parts.filter((p) => p.group === g).flatMap((p) => p.sheet.rows.filter((row) => row.netPay > 0));
         if (!rows.length) continue;
-        const key: MonthKey = { ...period, staffGroup: g };
-        const res = await applySalarySheet(key, rows, rows.find((row) => row.workingDays)?.workingDays ?? DEFAULT_WORKING_DAYS);
+        const res = await applySalarySheet({ ...period, staffGroup: g, runNo: modeOf(g) }, rows, rows.find((row) => row.workingDays)?.workingDays ?? DEFAULT_WORKING_DAYS, runLabel);
         if (res.success === false) {
           setError(`${GROUP_LABELS[g]}: ${res.error}${done.length ? ` (${done.join(" and ")} already loaded.)` : ""}`);
           return;
         }
-        done.push(`${GROUP_LABELS[g]} (${rows.length} lines)`);
+        const runNo = res.data?.runNo ?? 1;
+        done.push(`${runName(g, runNo)} (${rows.length} lines)`);
         if (!shownKey || g === current.staffGroup) {
-          shownKey = key;
+          shownKey = { ...period, staffGroup: g, runNo };
           shownMonth = res.data;
         }
       }
@@ -260,8 +280,10 @@ export function SheetLoader({ current, onLoaded }: { current: MonthKey; onLoaded
             </Banner>
             <Banner kind={duplicateLines.length ? "warn" : "ok"}>
               {duplicateLines.length
-                ? `${duplicateLines.length} duplicate lines, marked in orange with the reason: ${sameAccountLines} share an account with another line, ${sameNameLines} have the same name on a different account. A second salary can be right; check each one.`
-                : "No duplicates: every account and every name appears once."}
+                ? `${duplicateLines.length} duplicate lines, marked in orange with the reason: ${sameAccountLines} share an account with another line, ${sameNameLines} have the same name on a different account${alreadySaved ? `, and ${alreadySaved} match lines already saved for this month (they may be paid already)` : ""}. A second salary can be right; check each one.`
+                : saved
+                  ? "No duplicates: every account and every name appears once, and none is already saved for this month."
+                  : "No duplicates among these files. Checking what is already saved for this month…"}
             </Banner>
             {parts.flatMap((p) => (p.sheet.skipped.length ? [`${p.file.name}: no amount this month, left out: ${p.sheet.skipped.join(", ")}.`] : [])).map((text) => (
               <Banner key={text} kind="warn">
@@ -273,18 +295,47 @@ export function SheetLoader({ current, onLoaded }: { current: MonthKey; onLoaded
                 {note}
               </Banner>
             ))}
-            {blockedGroups.map((g) => (
-              <Banner key={g} kind="error">
-                {GROUP_LABELS[g]} for {MONTH_NAMES[period.month - 1]} {period.year} is approved and locked. The Owner must unlock it before it can be loaded again.
-              </Banner>
-            ))}
-            {groups
-              .filter((g) => existing[g] && !existing[g]!.approved && existing[g]!.lines > 0)
-              .map((g) => (
-                <Banner key={g} kind="warn">
-                  {GROUP_LABELS[g]} for {MONTH_NAMES[period.month - 1]} {period.year} already has {existing[g]!.lines} lines. Loading replaces all of them.
-                </Banner>
-              ))}
+            {saved &&
+              groups
+                .filter((g) => runsOf(g).length > 0)
+                .map((g) => {
+                  const mode = modeOf(g);
+                  const replacing = runsOf(g).find((r) => r.runNo === mode);
+                  return (
+                    <div key={g} style={{ display: "grid", gap: 6, border: "1px solid #cbd5e1", borderRadius: 8, padding: 10, background: "#f8fafc" }} data-tour="salary-run-choice">
+                      <div style={{ fontSize: 14, color: "#111827" }}>
+                        <strong>{GROUP_LABELS[g]}, {MONTH_NAMES[period.month - 1]} {period.year} already has:</strong>{" "}
+                        {runsOf(g).map((r) => `${runName(g, r.runNo)} "${r.label}" (${r.lines} lines, ${rupees(r.total)}, ${STATUS[r.status]}${r.bankFiles ? ", bank files made" : ""})`).join("; ")}.
+                      </div>
+                      <label style={labelStyle}>
+                        How to load these {GROUP_LABELS[g].toLowerCase()} lines
+                        <select aria-label={`How to load ${GROUP_LABELS[g]}`} value={mode} onChange={(e) => setModes({ ...modes, [g]: Number(e.target.value) })} style={inputStyle}>
+                          <option value={0}>As a new separate run ({runName(g, nextRun(g))}): its own approval and its own Axis and non-Axis files</option>
+                          {runsOf(g)
+                            .filter((r) => r.status !== "APPROVED")
+                            .map((r) => (
+                              <option key={r.runNo} value={r.runNo}>
+                                Replace {runName(g, r.runNo)} "{r.label}": its {r.lines} lines are deleted
+                              </option>
+                            ))}
+                        </select>
+                      </label>
+                      {replacing ? (
+                        <Banner kind="warn">
+                          {runName(g, replacing.runNo)}&apos;s {replacing.lines} lines ({rupees(replacing.total)}) will be deleted and replaced by these files.
+                        </Banner>
+                      ) : (
+                        <div style={{ fontSize: 13, color: "#374151" }}>Nothing already saved is changed. The saved runs are only used to mark lines already paid.</div>
+                      )}
+                    </div>
+                  );
+                })}
+            {saved && groups.some((g) => runsOf(g).length > 0 && modeOf(g) === 0) && (
+              <label style={labelStyle}>
+                Name for the new run (optional)
+                <input value={runLabel} onChange={(e) => setRunLabel(e.target.value)} placeholder="For example: arrears, late joiners, corrected lines" style={{ ...inputStyle, maxWidth: 420 }} />
+              </label>
+            )}
 
             <label style={{ fontSize: 14, color: "#1f2937", display: "flex", gap: 6, alignItems: "center" }}>
               <input type="checkbox" checked={onlyDuplicates} onChange={(e) => setOnlyDuplicates(e.target.checked)} />
@@ -330,8 +381,8 @@ export function SheetLoader({ current, onLoaded }: { current: MonthKey; onLoaded
               <button type="button" onClick={close} style={buttonStyle}>
                 Cancel
               </button>
-              <button type="button" disabled={isPending || !!blockedGroups.length || !lines.length} onClick={load} style={{ ...primaryButtonStyle, opacity: blockedGroups.length ? 0.5 : 1 }}>
-                {isPending ? "Working…" : `Load into ${groups.map((g) => GROUP_LABELS[g]).join(" and ")}, ${MONTH_NAMES[period.month - 1]} ${period.year}`}
+              <button type="button" disabled={isPending || !saved || !!blockedGroups.length || !lines.length} onClick={load} style={{ ...primaryButtonStyle, opacity: blockedGroups.length ? 0.5 : 1 }}>
+                {isPending ? "Working…" : `Load into ${groups.map((g) => runName(g, modeOf(g) || nextRun(g))).join(" and ")}, ${MONTH_NAMES[period.month - 1]} ${period.year}`}
               </button>
             </div>
           </div>

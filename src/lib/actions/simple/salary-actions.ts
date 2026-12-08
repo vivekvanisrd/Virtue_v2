@@ -276,25 +276,37 @@ async function reviewEntries(schoolId: string, entries: any[], fetchOnline: bool
   return reviewRows(rows, online, earlier);
 }
 
-export type MonthKey = { year: number; month: number; staffGroup: StaffGroup };
+/**
+ * runNo 1 is the month's main salary. Each further upload can be its own run, with its own
+ * lines, approval and Axis / other bank files, so a later file never mixes with an earlier one.
+ * runNo 0 asks applySalarySheet for a new run.
+ */
+export type MonthKey = { year: number; month: number; staffGroup: StaffGroup; runNo?: number };
+const runOf = (key: MonthKey) => (key.runNo && key.runNo > 0 ? Math.floor(key.runNo) : 1);
+const runName = (group: StaffGroup, runNo: number) => `${GROUP_LABELS[group]}${runNo > 1 ? ` run ${runNo}` : ""}`;
 
 async function loadMonthView(schoolId: string, key: MonthKey, fetchOnline = false) {
   const month = await prisma.salaryMonth.findUnique({
-    where: { schoolId_year_month_staffGroup: { schoolId, year: key.year, month: key.month, staffGroup: key.staffGroup } },
+    where: { schoolId_year_month_staffGroup_runNo: { schoolId, year: key.year, month: key.month, staffGroup: key.staffGroup, runNo: runOf(key) } },
     include: { entries: { orderBy: { lineNo: "asc" } } },
   });
   if (!month) return null;
-  const otherGroup: StaffGroup = key.staffGroup === "STAFF" ? "SUB_STAFF" : "STAFF";
-  const [review, otherLines] = await Promise.all([
+  // Lines in every other run of this month, in both groups: paying one of them again is a duplicate.
+  const [review, otherLines, runs] = await Promise.all([
     reviewEntries(schoolId, month.entries, fetchOnline),
     prisma.salaryEntry.findMany({
-      where: { schoolId, month: { schoolId, year: key.year, month: key.month, staffGroup: otherGroup } },
-      select: { name: true, accountNo: true, netPay: true },
+      where: { schoolId, month: { schoolId, year: key.year, month: key.month, NOT: { id: month.id } } },
+      select: { name: true, accountNo: true, netPay: true, month: { select: { staffGroup: true, runNo: true } } },
     }),
+    listRuns(schoolId, key.year, key.month, key.staffGroup),
   ]);
   const duplicates = findDuplicates(
     (month.entries as any[]).map((e: any) => ({ name: e.name, accountNo: e.accountNo, where: `${e.name} (₹${toNumber(e.netPay).toLocaleString("en-IN")})` })),
-    (otherLines as any[]).map((e: any) => ({ name: e.name, accountNo: e.accountNo, where: `${GROUP_LABELS[otherGroup]} sheet: ${e.name} (₹${toNumber(e.netPay).toLocaleString("en-IN")})` }))
+    (otherLines as any[]).map((e: any) => ({
+      name: e.name,
+      accountNo: e.accountNo,
+      where: `${runName(asGroup(e.month.staffGroup), e.month.runNo)}: ${e.name} (₹${toNumber(e.netPay).toLocaleString("en-IN")})`,
+    }))
   );
   const entries = (month.entries as any[]).map((e: any, index: number) => {
     const check = review.get(e.id);
@@ -336,6 +348,9 @@ async function loadMonthView(schoolId: string, key: MonthKey, fetchOnline = fals
     year: month.year as number,
     month: month.month as number,
     staffGroup: asGroup(month.staffGroup),
+    runNo: month.runNo as number,
+    runLabel: (month.runLabel as string | null) ?? "",
+    runs,
     status: month.status as "DRAFT" | "SUBMITTED" | "APPROVED",
     workingDays: toNumber(month.workingDays),
     submittedBy: month.submittedBy as string | null,
@@ -358,6 +373,48 @@ async function loadMonthView(schoolId: string, key: MonthKey, fetchOnline = fals
       createdAt: f.createdAt.toISOString() as string,
     })),
   };
+}
+
+type RunSummary = { runNo: number; label: string; status: "DRAFT" | "SUBMITTED" | "APPROVED"; lines: number; total: number; bankFiles: number };
+
+async function listRuns(schoolId: string, year: number, month: number, staffGroup: StaffGroup): Promise<RunSummary[]> {
+  const runs = await prisma.salaryMonth.findMany({
+    where: { schoolId, year, month, staffGroup },
+    orderBy: { runNo: "asc" },
+    select: { runNo: true, runLabel: true, status: true, entries: { select: { netPay: true } }, _count: { select: { bankFiles: true } } },
+  });
+  return (runs as any[]).map((r: any) => ({
+    runNo: r.runNo,
+    label: r.runLabel || (r.runNo === 1 ? "Main salary" : `Run ${r.runNo}`),
+    status: r.status,
+    lines: r.entries.length,
+    total: r.entries.reduce((sum: number, e: any) => sum + toNumber(e.netPay), 0),
+    bankFiles: r._count.bankFiles,
+  }));
+}
+
+/** Every run of a month in both groups, with their lines, so a new upload can be checked against what is already there. */
+export async function getSalaryMonthRuns(year: number, month: number) {
+  try {
+    const identity = await requireEntry();
+    const [staff, sub, lines] = await Promise.all([
+      listRuns(identity.schoolId, year, month, "STAFF"),
+      listRuns(identity.schoolId, year, month, "SUB_STAFF"),
+      prisma.salaryEntry.findMany({
+        where: { schoolId: identity.schoolId, month: { schoolId: identity.schoolId, year, month } },
+        select: { name: true, accountNo: true, netPay: true, month: { select: { staffGroup: true, runNo: true } } },
+      }),
+    ]);
+    return {
+      success: true as const,
+      data: {
+        runs: { STAFF: staff, SUB_STAFF: sub } as Record<StaffGroup, RunSummary[]>,
+        lines: (lines as any[]).map((e: any) => ({ group: asGroup(e.month.staffGroup), runNo: e.month.runNo as number, name: e.name as string, accountNo: (e.accountNo as string | null) ?? "", netPay: toNumber(e.netPay) })),
+      },
+    };
+  } catch (error) {
+    return fail(error, "Could not load this month's runs.");
+  }
 }
 
 export async function getSalaryMonth(key: MonthKey) {
@@ -387,6 +444,7 @@ export async function startSalaryMonth(key: MonthKey, workingDays: number) {
         year: key.year,
         month: key.month,
         staffGroup: key.staffGroup,
+        runNo: runOf(key),
         workingDays: days,
         createdBy: who(identity),
         entries: {
@@ -421,7 +479,7 @@ async function loadEditableMonth(schoolId: string, monthId: string) {
   return month;
 }
 
-const monthKeyOf = (month: any): MonthKey => ({ year: month.year, month: month.month, staffGroup: asGroup(month.staffGroup) });
+const monthKeyOf = (month: any): MonthKey => ({ year: month.year, month: month.month, staffGroup: asGroup(month.staffGroup), runNo: month.runNo });
 
 export type EntryEdit = {
   id: string;
@@ -640,7 +698,7 @@ export async function checkSalaryMonthIfsc(key: MonthKey) {
   try {
     const identity = await requireEntry();
     const month = await prisma.salaryMonth.findUnique({
-      where: { schoolId_year_month_staffGroup: { schoolId: identity.schoolId, year: key.year, month: key.month, staffGroup: key.staffGroup } },
+      where: { schoolId_year_month_staffGroup_runNo: { schoolId: identity.schoolId, year: key.year, month: key.month, staffGroup: key.staffGroup, runNo: runOf(key) } },
       include: { entries: true },
     });
     if (!month) return { success: false as const, error: "This month has not been started." };
@@ -795,7 +853,7 @@ export async function createSalaryBankFiles(monthId: string, input: { payDate: s
     const axis = payable.filter((row: BankRow) => isAxis(row.ifsc));
     const other = payable.filter((row: BankRow) => !isAxis(row.ifsc));
     const group = asGroup(month.staffGroup);
-    const names = outputFileNames(group, month.month, month.year);
+    const names = outputFileNames(group, month.month, month.year, month.runNo);
     const prefix = referencePrefix(group, month.month, month.year);
 
     // Runs in one transaction: if another person takes a reference first, the unique index
@@ -911,12 +969,21 @@ export async function previewSalarySheet(form: FormData) {
  * formula becomes arrears or advance recovery, so the net always equals what the sheet says,
  * and the note says so for someone to confirm.
  */
-export async function applySalarySheet(key: MonthKey, rows: SheetRow[], defaultWorkingDays: number) {
+export async function applySalarySheet(key: MonthKey, rows: SheetRow[], defaultWorkingDays: number, runLabel?: string) {
   try {
     const identity = await requireEntry();
     if (!rows.length) return { success: false as const, error: "This sheet has no lines to load." };
-    const existing = await prisma.salaryMonth.findUnique({ where: { schoolId_year_month_staffGroup: { schoolId: identity.schoolId, year: key.year, month: key.month, staffGroup: key.staffGroup } } });
-    if (existing?.status === "APPROVED") return { success: false as const, error: "This month is approved and locked. The Owner must unlock it first." };
+    // runNo 0: a new separate run after the last one. Otherwise that run's lines are replaced.
+    let runNo = key.runNo === 0 ? 0 : runOf(key);
+    if (runNo === 0) {
+      const last = await prisma.salaryMonth.findFirst({ where: { schoolId: identity.schoolId, year: key.year, month: key.month, staffGroup: key.staffGroup }, orderBy: { runNo: "desc" }, select: { runNo: true } });
+      runNo = (last?.runNo ?? 0) + 1;
+    }
+    key = { ...key, runNo };
+    const existing = await prisma.salaryMonth.findUnique({ where: { schoolId_year_month_staffGroup_runNo: { schoolId: identity.schoolId, year: key.year, month: key.month, staffGroup: key.staffGroup, runNo } } });
+    if (existing?.status === "APPROVED") return { success: false as const, error: `${runName(key.staffGroup, runNo)} is approved and locked. Load the file as a new separate run instead, or unlock it first.` };
+    // An extra run (2, 3, ...) is a one-off payment: it must not change anyone's saved monthly salary.
+    const extraRun = runNo > 1;
     const workingDays = Number(defaultWorkingDays) > 0 ? Number(defaultWorkingDays) : DEFAULT_WORKING_DAYS;
 
     const employees = await prisma.salaryEmployee.findMany({ where: { schoolId: identity.schoolId, staffGroup: key.staffGroup } });
@@ -956,11 +1023,13 @@ export async function applySalarySheet(key: MonthKey, rows: SheetRow[], defaultW
 
       let employee = byAccountName.get(key2) ?? (accountAlreadyOnSheet ? undefined : byAccount.get(accountNo));
       const details = { name: row.name, branchLabel: row.branchLabel, accountNo: accountNo || null, ifsc: ifsc || null, bankName, updatedBy: who(identity) };
-      if (!employee) {
+      if (!employee && extraRun) {
+        // Someone not in Staff details is paid in an extra run: the line stands on its own.
+      } else if (!employee) {
         employee = await prisma.salaryEmployee.create({ data: { ...details, schoolId: identity.schoolId, staffGroup: key.staffGroup, monthlySalary: salary } });
         byAccountName.set(key2, employee);
         if (accountNo) byAccount.set(accountNo, employee);
-      } else if (!isRepeat) {
+      } else if (!isRepeat && !extraRun) {
         // A repeated line is a second salary, so it must not overwrite the person's main salary.
         employee = await prisma.salaryEmployee.update({ where: { id: employee.id }, data: { ...details, monthlySalary: salary, status: "ACTIVE" } });
         byAccountName.set(key2, employee);
@@ -970,7 +1039,7 @@ export async function applySalarySheet(key: MonthKey, rows: SheetRow[], defaultW
       const note = [clean(row.reason), gapNote].filter(Boolean).join("; ") || null;
       lines.push({
         schoolId: identity.schoolId,
-        employeeId: employee.id,
+        employeeId: employee?.id ?? null,
         lineNo: i + 1,
         name: row.name,
         branchLabel: row.branchLabel,
@@ -991,14 +1060,16 @@ export async function applySalarySheet(key: MonthKey, rows: SheetRow[], defaultW
     await prisma.$transaction(async (tx: any) => {
       const month = existing
         ? await tx.salaryMonth.update({ where: { id: existing.id }, data: { workingDays, status: "DRAFT" } })
-        : await tx.salaryMonth.create({ data: { schoolId: identity.schoolId, year: key.year, month: key.month, staffGroup: key.staffGroup, workingDays, createdBy: who(identity) } });
+        : await tx.salaryMonth.create({
+            data: { schoolId: identity.schoolId, year: key.year, month: key.month, staffGroup: key.staffGroup, runNo, runLabel: clean(runLabel) || null, workingDays, createdBy: who(identity) },
+          });
       if (existing) await tx.salaryEntry.deleteMany({ where: { schoolId: identity.schoolId, salaryMonthId: month.id } });
       await tx.salaryEntry.createMany({ data: lines.map((line) => ({ ...line, salaryMonthId: month.id })) });
       await tx.salaryChange.create({
         data: {
           schoolId: identity.schoolId,
           salaryMonthId: month.id,
-          field: existing ? "Sheet loaded again (replaced all lines)" : "Sheet loaded",
+          field: existing ? "Sheet loaded again (replaced all lines)" : runNo > 1 ? `Sheet loaded as separate run ${runNo}` : "Sheet loaded",
           newValue: `${lines.length} lines, ₹${lines.reduce((sum, l) => sum + l.netPay, 0).toLocaleString("en-IN")}`,
           changedBy: who(identity),
         },
@@ -1033,7 +1104,7 @@ export async function downloadSalarySheet(key: MonthKey, workingDays?: number) {
     const identity = await requireEntry();
     const group = asGroup(key.staffGroup);
     const monthName = MONTH_NAMES[key.month - 1];
-    const view = await loadMonthView(identity.schoolId, { year: key.year, month: key.month, staffGroup: group });
+    const view = await loadMonthView(identity.schoolId, { year: key.year, month: key.month, staffGroup: group, runNo: runOf(key) });
     let lines: WorkbookLine[];
     if (view) {
       lines = view.entries.map((e) => ({
@@ -1067,9 +1138,10 @@ export async function downloadSalarySheet(key: MonthKey, workingDays?: number) {
         duplicate: !!duplicates[i],
       }));
     }
-    const title = `Virtue ${GROUP_LABELS[group].toLowerCase()} salaries, ${monthName} ${key.year}`;
+    const runNo = runOf(key);
+    const title = `Virtue ${GROUP_LABELS[group].toLowerCase()} salaries, ${monthName} ${key.year}${runNo > 1 ? `, run ${runNo}` : ""}`;
     const buffer = await buildSalaryWorkbook({ sheetName: `${GROUP_LABELS[group]} ${monthName.slice(0, 3)} ${key.year}`, title, lines });
-    const fileName = `Virtue ${GROUP_LABELS[group]} salaries ${monthName} ${key.year}.xlsx`;
+    const fileName = `Virtue ${GROUP_LABELS[group]} salaries ${monthName} ${key.year}${runNo > 1 ? ` run ${runNo}` : ""}.xlsx`;
     return { success: true as const, data: { fileName, base64: buffer.toString("base64"), duplicates: lines.filter((l) => l.duplicate).length } };
   } catch (error) {
     return fail(error, "Could not download the sheet.");

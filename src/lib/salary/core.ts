@@ -189,9 +189,9 @@ export function makeNicknames(people: { name: string; accountNo: string }[]): st
   });
 }
 
-export function outputFileNames(group: StaffGroup, month: number, year: number) {
+export function outputFileNames(group: StaffGroup, month: number, year: number, runNo = 1) {
   const who = group === "SUB_STAFF" ? "sub staff" : "staff";
-  const period = `${MONTHS[month - 1]} ${year}`;
+  const period = `${MONTHS[month - 1]} ${year}${runNo > 1 ? ` run ${runNo}` : ""}`;
   return { axis: `axis ${who} ${period}.xlsx`, other: `non axis ${who} ${period}.xlsx` };
 }
 

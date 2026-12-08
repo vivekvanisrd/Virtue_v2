@@ -267,6 +267,14 @@ export default function HelpPage() {
             advance recovery filled in with a reason to confirm, so the net always equals the sheet.
           </P>
           <P>
+            <strong>More than one upload in a month: payment runs.</strong> A month can hold several separate runs, for example the main
+            salary and later an extra file. When the month already has lines, <strong>Load salary sheets</strong> asks how to load each
+            group: <strong>As a new separate run</strong> (the default) keeps the new lines apart, with their own approval and their own Axis
+            and non-Axis bank files, and changes nothing already saved; or <strong>Replace run …</strong> deletes that run's lines (only
+            for a run not yet approved). Lines that match a line already saved in any run of the month are marked in orange as possibly
+            paid already. Choose the run with <strong>Payment run</strong> next to the month. Extra runs never change anyone's saved salary.
+          </P>
+          <P>
             <strong>Correcting an approved month.</strong> Anyone who enters salaries can press <strong>Unlock to change</strong> and type
             the reason, for example when a corrected file comes from a branch. The month opens again: load the new files (all of them
             together, because loading replaces the month's lines) or correct lines, then press <strong>Send to Owner</strong>. Only the

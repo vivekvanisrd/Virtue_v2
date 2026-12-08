@@ -4118,6 +4118,9 @@ model SalaryMonth {
   year          Int
   month         Int
   staffGroup    String
+  /// 1 is the month's main salary run; each further upload is its own run with its own approval and bank files.
+  runNo         Int              @default(1)
+  runLabel      String?
   /// DRAFT, SUBMITTED or APPROVED. APPROVED months are locked.
   status        String           @default("DRAFT")
   workingDays   Decimal          @default(30) @db.Decimal(5, 2)
@@ -4135,7 +4138,7 @@ model SalaryMonth {
   changes       SalaryChange[]
   bankFiles     SalaryBankFile[]
 
-  @@unique([schoolId, year, month, staffGroup])
+  @@unique([schoolId, year, month, staffGroup, runNo])
 }
 
 model SalaryEntry {
