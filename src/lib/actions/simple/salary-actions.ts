@@ -831,7 +831,7 @@ export async function reopenSalaryMonth(monthId: string, reason: string) {
 
 /* ---------- Bank files ---------- */
 
-export async function createSalaryBankFiles(monthId: string, input: { payDate: string; debitAccount: string }) {
+export async function createSalaryBankFiles(monthId: string, input: { payDate: string; debitAccount: string; againReason?: string }) {
   try {
     const identity = await requireApprover();
     const debit = accountText(input.debitAccount);
@@ -842,6 +842,18 @@ export async function createSalaryBankFiles(monthId: string, input: { payDate: s
     const month = await prisma.salaryMonth.findFirst({ where: { id: monthId, schoolId: identity.schoolId }, include: { entries: { orderBy: { lineNo: "asc" } } } });
     if (!month) return { success: false as const, error: "This month was not found." };
     if (month.status !== "APPROVED") return { success: false as const, error: "Approve this month first. Bank files are only made from a locked sheet." };
+
+    // A second set has new references, so the bank accepts it and pays everyone again.
+    // Once a run has bank files, another set needs the Owner's written reason.
+    const earlier = await prisma.salaryBankFile.findMany({ where: { schoolId: identity.schoolId, salaryMonthId: monthId }, orderBy: { createdAt: "asc" }, select: { createdAt: true, total: true } });
+    const againReason = clean(input.againReason);
+    if (earlier.length && !againReason) {
+      const when = new Date(earlier[0].createdAt.getTime() + 5.5 * 3600 * 1000).toISOString().slice(0, 16).replace("T", " ");
+      return {
+        success: false as const,
+        error: `Bank files were already made for this run on ${when}. A new set has new references, so the bank pays everyone in it again. Use Download on the files below instead. For an extra payment, load it as a new separate run.`,
+      };
+    }
 
     const review = await reviewEntries(identity.schoolId, month.entries, true);
     const blocked = month.entries.filter((e: any) => review.get(e.id)?.errors.length);
@@ -900,7 +912,14 @@ export async function createSalaryBankFiles(monthId: string, input: { payDate: s
         files.push({ id: file.id as string, fileName: job.fileName, base64: content.toString("base64"), rowCount: job.rows.length, total, firstReference: job.references[0], lastReference: job.references[job.references.length - 1] });
       }
       await tx.salaryChange.create({
-        data: { schoolId: identity.schoolId, salaryMonthId: monthId, field: "Bank files created", newValue: `${payable.length} payments, pay date ${input.payDate}`, changedBy: who(identity) },
+        data: {
+          schoolId: identity.schoolId,
+          salaryMonthId: monthId,
+          field: earlier.length ? "Bank files made AGAIN (new references)" : "Bank files created",
+          newValue: `${payable.length} payments, pay date ${input.payDate}`,
+          note: againReason || null,
+          changedBy: who(identity),
+        },
       });
       await tx.globalSetting.upsert({
         where: { schoolId_key: { schoolId: identity.schoolId, key: DEBIT_SETTING_KEY } },

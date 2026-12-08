@@ -209,12 +209,12 @@ export function MonthlySalariesTab({ canApprove, branches, today, debitAccount: 
     });
   }
 
-  function makeBankFiles() {
+  function makeBankFiles(againReason?: string) {
     if (!month) return;
     setError(null);
     setMessage(null);
     startTransition(async () => {
-      const res = await createSalaryBankFiles(month.id, { payDate, debitAccount });
+      const res = await createSalaryBankFiles(month.id, { payDate, debitAccount, againReason });
       if (res.success === false) {
         setError(res.error);
         return;
@@ -276,6 +276,18 @@ export function MonthlySalariesTab({ canApprove, branches, today, debitAccount: 
       initial: String(month.workingDays),
       confirmText: "Change",
       onConfirm: (value) => run(() => setSalaryMonthWorkingDays(month.id, Number(value)), "Working days changed."),
+    });
+  }
+
+  function askMakeAgain() {
+    if (!month) return;
+    const total = month.bankFiles.reduce((sum, f) => sum + f.total, 0);
+    setAsk({
+      title: "Make a second set of bank files?",
+      message: `This run already has ${month.bankFiles.length} bank file${month.bankFiles.length === 1 ? "" : "s"} (${rupees(total)}). A new set gets new references, so the bank accepts it and pays everyone in it again. Only do this if the earlier files were NOT uploaded, or the bank rejected them. To get the same files again, use Download instead.`,
+      label: "Why a new set is needed (for example: earlier file rejected by the bank)",
+      confirmText: "Yes, make a new set",
+      onConfirm: (reason) => makeBankFiles(reason),
     });
   }
 
@@ -645,10 +657,21 @@ export function MonthlySalariesTab({ canApprove, branches, today, debitAccount: 
                     Debit account
                     <input value={debitAccount} onChange={(e) => setDebitAccount(e.target.value)} style={{ ...inputStyle, width: 190 }} />
                   </label>
-                  <button type="button" disabled={isPending} onClick={makeBankFiles} style={primaryButtonStyle}>
-                    {isPending ? "Working…" : "Create Axis and other bank files"}
-                  </button>
+                  {month.bankFiles.length === 0 ? (
+                    <button type="button" disabled={isPending} onClick={() => makeBankFiles()} style={primaryButtonStyle}>
+                      {isPending ? "Working…" : "Create Axis and other bank files"}
+                    </button>
+                  ) : (
+                    <button type="button" disabled={isPending} onClick={askMakeAgain} style={{ ...buttonStyle, color: "#b91c1c", borderColor: "#fca5a5" }}>
+                      Make a new set anyway…
+                    </button>
+                  )}
                 </div>
+              )}
+              {month.bankFiles.length > 0 && month.status === "APPROVED" && (
+                <Banner kind="warn">
+                  Bank files are already made for this run. To get them again, use <strong>Download</strong> below: it gives the same files with the same references. Never upload two sets for the same run, because the bank pays everyone again.
+                </Banner>
               )}
               {month.bankFiles.length > 0 && (
                 <div style={{ overflowX: "auto" }}>

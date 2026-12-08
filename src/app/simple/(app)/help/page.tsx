@@ -267,6 +267,12 @@ export default function HelpPage() {
             advance recovery filled in with a reason to confirm, so the net always equals the sheet.
           </P>
           <P>
+            <strong>Bank files are made once per run.</strong> After they are made, the button changes to <strong>Make a new set anyway…</strong>.
+            To get the same files again, use <strong>Download</strong> in the list: same files, same references. A new set has new
+            references, so the bank pays everyone in it again; it needs the Owner's written reason and is recorded under Changes. Use it only
+            when the earlier files were not uploaded or were rejected. For an extra payment, load it as a new separate run.
+          </P>
+          <P>
             <strong>More than one upload in a month: payment runs.</strong> A month can hold several separate runs, for example the main
             salary and later an extra file. When the month already has lines, <strong>Load salary sheets</strong> asks how to load each
             group: <strong>As a new separate run</strong> (the default) keeps the new lines apart, with their own approval and their own Axis
