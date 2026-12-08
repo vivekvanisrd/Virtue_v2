@@ -303,7 +303,7 @@ export default function HelpPage() {
           <P>The net pay on each line is worked out for you, to the nearest rupee:</P>
           <Ul>
             <li><strong>Salary ÷ working days × days present</strong>, plus <strong>arrears</strong>, minus <strong>advance recovery</strong>.</li>
-            <li><strong>Advance recovery</strong> is typed by hand each month. It is never deducted automatically.</li>
+            <li><strong>Advance recovery</strong> is typed by hand each month. The only amount added for you is an open recovery from the <strong>Recoveries</strong> tab, shown under the box as "incl. ₹… recovery".</li>
             <li><strong>On behalf of</strong>: when someone receives pay for a staff member with no bank account, keep the account holder's name on the line and type the staff member's name here.</li>
             <li><strong>+ Line</strong> adds a second salary for the same person. It goes to the bank as a separate payment.</li>
           </Ul>
@@ -325,6 +325,14 @@ export default function HelpPage() {
             <strong>Create Axis and other bank files</strong>. IFSC codes starting UTIB go to the Axis file and the rest to the other bank file.
             Every customer reference is permanent and never repeats. Creating files again always gives new references, so upload only the
             latest files. Upload to the bank by hand as usual. This page does not send money.
+          </P>
+          <P>
+            <strong>Recoveries.</strong> Money to take back from a staff member, for example salary paid twice, is added by the Owner in the{" "}
+            <strong>Recoveries</strong> tab: staff member, amount, reason, and the month to start. When that month&apos;s main run (run 1) is started or
+            loaded, the amount is put into Advance recovery, up to that month&apos;s pay, and the Reason column says how much is left. Whatever is left
+            carries to the next month by itself. After changing a month, press <strong>Apply recoveries</strong> to work it out again. The tab shows
+            how much is recovered in approved months, how much sits in months not yet approved, and what is left. <strong>Cancel</strong> stops a
+            recovery: months not yet approved give the money back, approved months stay as paid.
           </P>
           <P>
             <strong>Earlier bank files</strong> (Owner only) records references from files made outside this page, so they are never used again.

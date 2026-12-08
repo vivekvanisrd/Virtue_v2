@@ -20,6 +20,7 @@ import {
   submitSalaryMonth,
   type EntryEdit,
   type MonthKey,
+  applySalaryRecoveries,
 } from "@/lib/actions/simple/salary-actions";
 import { computeEarned, computeNetPay, DEFAULT_WORKING_DAYS, GROUP_LABELS, isAxis, MONTH_NAMES, rupees, type StaffGroup } from "@/lib/salary/core";
 import { SortHeader, tdStyle, thStyle, useSort } from "../table-helpers";
@@ -108,6 +109,25 @@ export function MonthlySalariesTab({ canApprove, branches, today, debitAccount: 
       }
       applyMonth(res.data);
       if (done) setMessage(done);
+    });
+  }
+
+  function applyRecoveriesNow() {
+    if (!month) return;
+    if (dirtyIds.length) {
+      setError("Save or undo your changes first.");
+      return;
+    }
+    setError(null);
+    setMessage(null);
+    startTransition(async () => {
+      const res = await applySalaryRecoveries(month.id);
+      if (res.success === false) {
+        setError(res.error);
+        return;
+      }
+      applyMonth(res.data.month);
+      setMessage(res.data.lines ? `Recoveries applied: ${res.data.lines} line${res.data.lines === 1 ? "" : "s"}, ${rupees(res.data.total)} taken as advance recovery.` : "No open recoveries match this month's lines.");
     });
   }
 
@@ -506,6 +526,11 @@ export function MonthlySalariesTab({ canApprove, branches, today, debitAccount: 
                     ))}
                   </select>
                 )}
+                {month.runNo === 1 && (
+                  <button type="button" onClick={applyRecoveriesNow} disabled={isPending} style={buttonStyle} data-tour="salary-recover" title="Take open recoveries (Recoveries tab) as advance recovery">
+                    Apply recoveries
+                  </button>
+                )}
                 <button type="button" onClick={saveAll} disabled={!dirtyIds.length || isPending} style={{ ...primaryButtonStyle, opacity: dirtyIds.length ? 1 : 0.5 }} data-tour="salary-save">
                   {isPending ? "Working…" : `Save changes${dirtyIds.length ? ` (${dirtyIds.length})` : ""}`}
                 </button>
@@ -558,7 +583,10 @@ export function MonthlySalariesTab({ canApprove, branches, today, debitAccount: 
                       <td style={tdStyle}>{number("daysPresent", 58)}</td>
                       <td style={{ ...tdStyle, whiteSpace: "nowrap" }}>{rupees(computeEarned(numbers.salary, numbers.workingDays, numbers.daysPresent))}</td>
                       <td style={tdStyle}>{number("arrears", 80)}</td>
-                      <td style={tdStyle}>{number("advanceRecovery", 80)}</td>
+                      <td style={tdStyle}>
+                        {number("advanceRecovery", 80)}
+                        {entry.recoveryAmount > 0 && <div style={{ fontSize: 11, color: "#b45309", marginTop: 2, whiteSpace: "nowrap" }}>incl. {rupees(entry.recoveryAmount)} recovery</div>}
+                      </td>
                       <td style={{ ...tdStyle, fontWeight: 700, whiteSpace: "nowrap" }}>{rupees(computeNetPay(numbers))}</td>
                       <td style={tdStyle}>{input("onBehalfOf", 130, { placeholder: "Staff with no account" })}</td>
                       <td style={{ ...tdStyle, minWidth: 200 }}>

@@ -329,6 +329,7 @@ async function loadMonthView(schoolId: string, key: MonthKey, fetchOnline = fals
       earned: computeEarned(salary, workingDays, daysPresent),
       arrears: toNumber(e.arrears),
       advanceRecovery: toNumber(e.advanceRecovery),
+      recoveryAmount: toNumber(e.recoveryAmount),
       netPay: toNumber(e.netPay),
       onBehalfOf: (e.onBehalfOf as string | null) ?? "",
       note: (e.note as string | null) ?? "",
@@ -466,6 +467,8 @@ export async function startSalaryMonth(key: MonthKey, workingDays: number) {
         },
       },
     });
+    const started = await prisma.salaryMonth.findUnique({ where: { schoolId_year_month_staffGroup_runNo: { schoolId: identity.schoolId, year: key.year, month: key.month, staffGroup: key.staffGroup, runNo: runOf(key) } }, select: { id: true } });
+    if (started) await applyRecoveries(identity.schoolId, started.id, who(identity));
     return { success: true as const, data: await loadMonthView(identity.schoolId, key, true) };
   } catch (error) {
     return fail(error, "Could not start this month.");
@@ -574,6 +577,7 @@ export async function saveSalaryEntries(monthId: string, edits: EntryEdit[]) {
           data: {
             ...next,
             netPay: computeNetPay(next),
+            ...(toNumber(current.recoveryAmount) > next.advanceRecovery ? { recoveryAmount: next.advanceRecovery } : {}),
             ...(ifscChanged ? { ifscApproved: false, bankName: lookup?.found ? bankLabel(lookup) : null } : {}),
           },
         })
@@ -1094,6 +1098,8 @@ export async function applySalarySheet(key: MonthKey, rows: SheetRow[], defaultW
         },
       });
     }, { timeout: 30000 });
+    const loaded = await prisma.salaryMonth.findUnique({ where: { schoolId_year_month_staffGroup_runNo: { schoolId: identity.schoolId, year: key.year, month: key.month, staffGroup: key.staffGroup, runNo } }, select: { id: true } });
+    if (loaded) await applyRecoveries(identity.schoolId, loaded.id, who(identity));
     return { success: true as const, data: await loadMonthView(identity.schoolId, key) };
   } catch (error) {
     return fail(error, "Could not load this sheet.");
@@ -1164,5 +1170,199 @@ export async function downloadSalarySheet(key: MonthKey, workingDays?: number) {
     return { success: true as const, data: { fileName, base64: buffer.toString("base64"), duplicates: lines.filter((l) => l.duplicate).length } };
   } catch (error) {
     return fail(error, "Could not download the sheet.");
+  }
+}
+
+/* ---------- Recoveries: money paid by mistake, taken back from later salaries ---------- */
+
+const monthIndex = (year: number, month: number) => year * 12 + (month - 1);
+
+/** Recovered (approved months) and in progress (months not yet approved), per recovery. */
+async function recoveryProgress(schoolId: string, ids: string[]) {
+  const lines = ids.length
+    ? await prisma.salaryEntry.findMany({
+        where: { schoolId, recoveryId: { in: ids } },
+        select: { recoveryId: true, recoveryAmount: true, month: { select: { id: true, year: true, month: true, status: true, staffGroup: true } } },
+      })
+    : [];
+  const result = new Map<string, { recovered: number; pending: number; pendingByMonth: Map<string, number>; where: string[] }>();
+  for (const id of ids) result.set(id, { recovered: 0, pending: 0, pendingByMonth: new Map(), where: [] });
+  for (const line of lines as any[]) {
+    const r = result.get(line.recoveryId)!;
+    const amount = toNumber(line.recoveryAmount);
+    if (!amount) continue;
+    if (line.month.status === "APPROVED") r.recovered += amount;
+    else {
+      r.pending += amount;
+      r.pendingByMonth.set(line.month.id, (r.pendingByMonth.get(line.month.id) ?? 0) + amount);
+    }
+    r.where.push(`${MONTH_NAMES[line.month.month - 1].slice(0, 3)} ${line.month.year}: ₹${amount.toLocaleString("en-IN")}${line.month.status === "APPROVED" ? "" : " (not approved yet)"}`);
+  }
+  return result;
+}
+
+/**
+ * Puts open recoveries into a main salary run (run 1) that is not approved: as much as each
+ * person's pay that month allows, on top of any advance recovery typed by hand. Runs again from
+ * scratch each time, so it never takes the same money twice.
+ */
+async function applyRecoveries(schoolId: string, monthId: string, by: string): Promise<{ lines: number; total: number }> {
+  const month = await prisma.salaryMonth.findFirst({ where: { id: monthId, schoolId }, include: { entries: { orderBy: { lineNo: "asc" } } } });
+  if (!month || month.runNo !== 1 || month.status === "APPROVED") return { lines: 0, total: 0 };
+  const open = await prisma.salaryRecovery.findMany({ where: { schoolId, staffGroup: month.staffGroup, status: "OPEN" }, orderBy: { createdAt: "asc" } });
+  const due = (open as any[]).filter((r) => monthIndex(r.startYear, r.startMonth) <= monthIndex(month.year, month.month));
+  const progress = await recoveryProgress(schoolId, due.map((r) => r.id));
+
+  const writes: any[] = [];
+  const lines = (month.entries as any[]).map((e) => {
+    // Undo what an earlier pass put here; the hand-typed part of advance recovery stays.
+    const manual = Math.max(0, toNumber(e.advanceRecovery) - toNumber(e.recoveryAmount));
+    const note = (e.note ?? "").split(/;\s*/).filter((part: string) => part && !part.startsWith("Recovery:")).join("; ");
+    return { e, manual, note, recoveryId: null as string | null, take: 0, text: "" };
+  });
+  for (const r of due) {
+    const p = progress.get(r.id)!;
+    const elsewhere = p.pending - (p.pendingByMonth.get(month.id) ?? 0);
+    let left = toNumber(r.amount) - p.recovered - elsewhere;
+    if (left <= 0) continue;
+    const account = accountText(r.accountNo);
+    for (const line of lines) {
+      if (left <= 0) break;
+      if (line.recoveryId || !account || accountText(line.e.accountNo) !== account) continue;
+      const pay = computeNetPay({ salary: toNumber(line.e.salary), workingDays: toNumber(line.e.workingDays), daysPresent: toNumber(line.e.daysPresent), arrears: toNumber(line.e.arrears), advanceRecovery: line.manual });
+      const take = Math.max(0, Math.min(left, pay));
+      if (!take) continue;
+      left -= take;
+      line.recoveryId = r.id;
+      line.take = take;
+      line.text = `Recovery: ${r.reason}, ₹${take.toLocaleString("en-IN")} of ₹${toNumber(r.amount).toLocaleString("en-IN")}${left > 0 ? `, ₹${left.toLocaleString("en-IN")} left for next month` : ", fully recovered"}`;
+    }
+  }
+  let count = 0;
+  let total = 0;
+  for (const line of lines) {
+    const changed = (line.recoveryId ?? null) !== (line.e.recoveryId ?? null) || line.take !== toNumber(line.e.recoveryAmount);
+    if (!changed) continue;
+    const advanceRecovery = line.manual + line.take;
+    writes.push(
+      prisma.salaryEntry.update({
+        where: { id: line.e.id },
+        data: {
+          recoveryId: line.recoveryId,
+          recoveryAmount: line.take,
+          advanceRecovery,
+          note: [line.note, line.text].filter(Boolean).join("; ") || null,
+          netPay: computeNetPay({ salary: toNumber(line.e.salary), workingDays: toNumber(line.e.workingDays), daysPresent: toNumber(line.e.daysPresent), arrears: toNumber(line.e.arrears), advanceRecovery }),
+        },
+      })
+    );
+    if (line.take) {
+      count++;
+      total += line.take;
+    }
+  }
+  if (writes.length) {
+    writes.push(prisma.salaryChange.create({ data: { schoolId, salaryMonthId: month.id, field: "Recoveries applied", newValue: `${count} lines, ₹${total.toLocaleString("en-IN")}`, changedBy: by } }));
+    await prisma.$transaction(writes);
+  }
+  return { lines: count, total };
+}
+
+export async function applySalaryRecoveries(monthId: string) {
+  try {
+    const identity = await requireEntry();
+    const month = await loadEditableMonth(identity.schoolId, monthId);
+    if (month.runNo !== 1) return { success: false as const, error: "Recoveries are taken from the main salary run (run 1) only." };
+    const done = await applyRecoveries(identity.schoolId, monthId, who(identity));
+    return { success: true as const, data: { ...done, month: await loadMonthView(identity.schoolId, monthKeyOf(month)) } };
+  } catch (error) {
+    return fail(error, "Could not apply recoveries.");
+  }
+}
+
+export async function listSalaryRecoveries() {
+  try {
+    const identity = await requireEntry();
+    const rows = await prisma.salaryRecovery.findMany({ where: { schoolId: identity.schoolId }, orderBy: [{ createdAt: "desc" }] });
+    const progress = await recoveryProgress(identity.schoolId, (rows as any[]).map((r) => r.id));
+    return {
+      success: true as const,
+      data: (rows as any[]).map((r) => {
+        const p = progress.get(r.id)!;
+        const amount = toNumber(r.amount);
+        const left = Math.max(0, amount - p.recovered);
+        return {
+          id: r.id as string,
+          staffGroup: asGroup(r.staffGroup),
+          name: r.name as string,
+          accountNo: (r.accountNo as string | null) ?? "",
+          amount,
+          reason: r.reason as string,
+          from: r.sourceYear ? `${MONTH_NAMES[r.sourceMonth - 1]} ${r.sourceYear}` : "",
+          starts: `${MONTH_NAMES[r.startMonth - 1]} ${r.startYear}`,
+          startKey: monthIndex(r.startYear, r.startMonth),
+          recovered: p.recovered,
+          pending: p.pending,
+          left,
+          where: p.where.join("; "),
+          status: r.status === "CANCELLED" ? "Cancelled" : left <= 0 ? "Recovered" : p.recovered > 0 || p.pending > 0 ? "Recovering" : "Waiting",
+          cancelReason: (r.cancelReason as string | null) ?? "",
+          createdBy: (r.createdBy as string | null) ?? "",
+          createdAt: r.createdAt.toISOString() as string,
+        };
+      }),
+    };
+  } catch (error) {
+    return fail(error, "Could not load recoveries.");
+  }
+}
+
+export async function createSalaryRecovery(input: { employeeId: string; amount: number; reason: string; startYear: number; startMonth: number; sourceYear?: number; sourceMonth?: number }) {
+  try {
+    const identity = await requireApprover();
+    const employee = await prisma.salaryEmployee.findFirst({ where: { id: input.employeeId, schoolId: identity.schoolId } });
+    if (!employee) return { success: false as const, error: "Choose the staff member." };
+    if (!employee.accountNo) return { success: false as const, error: `${employee.name} has no account number in Staff details, so the recovery could not be matched to a salary line.` };
+    const amount = Math.round(Number(input.amount));
+    if (!(amount > 0)) return { success: false as const, error: "Enter the amount to recover." };
+    const reason = clean(input.reason);
+    if (!reason) return { success: false as const, error: "Write the reason, for example: November 2026 salary paid twice." };
+    if (!(input.startMonth >= 1 && input.startMonth <= 12) || !(input.startYear > 2000)) return { success: false as const, error: "Choose the month to start recovering." };
+    await prisma.salaryRecovery.create({
+      data: {
+        schoolId: identity.schoolId,
+        staffGroup: employee.staffGroup,
+        employeeId: employee.id,
+        name: employee.name,
+        accountNo: employee.accountNo,
+        amount,
+        reason,
+        sourceYear: input.sourceYear || null,
+        sourceMonth: input.sourceMonth || null,
+        startYear: input.startYear,
+        startMonth: input.startMonth,
+        createdBy: who(identity),
+      },
+    });
+    return listSalaryRecoveries();
+  } catch (error) {
+    return fail(error, "Could not save the recovery.");
+  }
+}
+
+/** Stops a recovery. Lines in months not yet approved give the money back; approved months stay as paid. */
+export async function cancelSalaryRecovery(id: string, reason: string) {
+  try {
+    const identity = await requireApprover();
+    const why = clean(reason);
+    if (!why) return { success: false as const, error: "Write why the recovery is cancelled." };
+    const recovery = await prisma.salaryRecovery.findFirst({ where: { id, schoolId: identity.schoolId } });
+    if (!recovery) return { success: false as const, error: "This recovery was not found." };
+    await prisma.salaryRecovery.update({ where: { id }, data: { status: "CANCELLED", cancelReason: why } });
+    const months = await prisma.salaryEntry.findMany({ where: { schoolId: identity.schoolId, recoveryId: id, month: { status: { not: "APPROVED" } } }, select: { salaryMonthId: true } });
+    for (const monthId of new Set((months as any[]).map((m) => m.salaryMonthId as string))) await applyRecoveries(identity.schoolId, monthId, who(identity));
+    return listSalaryRecoveries();
+  } catch (error) {
+    return fail(error, "Could not cancel the recovery.");
   }
 }

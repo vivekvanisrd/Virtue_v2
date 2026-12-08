@@ -4164,13 +4164,45 @@ model SalaryEntry {
   /// Name of the staff member with no bank account, typed by hand.
   onBehalfOf      String?
   note            String?
+  /// The part of advanceRecovery that pays back a SalaryRecovery (an amount paid by mistake).
+  recoveryId      String?
+  recoveryAmount  Decimal         @default(0) @db.Decimal(12, 2)
   createdAt       DateTime        @default(now())
   updatedAt       DateTime        @updatedAt
   month           SalaryMonth     @relation(fields: [salaryMonthId], references: [id], onDelete: Cascade)
   employee        SalaryEmployee? @relation(fields: [employeeId], references: [id])
+  recovery        SalaryRecovery? @relation(fields: [recoveryId], references: [id])
 
   @@index([schoolId, salaryMonthId])
   @@index([employeeId])
+  @@index([recoveryId])
+}
+
+/// Money to take back from someone's salary, for example a salary paid twice. From startYear/startMonth on,
+/// each main salary run takes as much as that month's pay allows; what is left carries to the next month.
+/// Recovered = recoveryAmount on lines of approved months. Rows are never deleted, only cancelled.
+model SalaryRecovery {
+  id              String        @id @default(uuid())
+  schoolId        String
+  staffGroup      String
+  employeeId      String?
+  name            String
+  accountNo       String?
+  amount          Decimal       @db.Decimal(12, 2)
+  reason          String
+  sourceYear      Int?
+  sourceMonth     Int?
+  startYear       Int
+  startMonth      Int
+  /// OPEN or CANCELLED. Fully recovered is worked out, not stored.
+  status          String        @default("OPEN")
+  cancelReason    String?
+  createdBy       String?
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+  entries         SalaryEntry[]
+
+  @@index([schoolId, status])
 }
 
 /// Who changed what on a month's sheet. Rows are only ever added.
